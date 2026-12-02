@@ -74,6 +74,7 @@ export async function runProjectDoctor({
   globalSkillsDir = undefined,
   includeDrafts = false,
   checkMcp = true,
+  trustStdio = false,
   timeoutMs = 5000,
 } = {}) {
   const harnessDir = path.resolve(rawHarnessDir || DEFAULT_HARNESS_DIR);
@@ -225,14 +226,14 @@ export async function runProjectDoctor({
       id: "mcp_lock",
       status: "fail",
       summary: `Unsafe symbolic link or non-regular file at ${MCP_LOCK_PATH}`,
-      fix: `Remove ${MCP_LOCK_PATH} symlink/non-file and run geloforge mcp lock`,
+      fix: `Remove ${MCP_LOCK_PATH} symlink/non-file and run geloforge mcp lock --trust-stdio`,
     });
   } else if (!lockStat) {
     checks.push({
       id: "mcp_lock",
       status: "warn",
       summary: `MCP tool lockfile not present (${MCP_LOCK_PATH})`,
-      fix: "geloforge mcp lock",
+      fix: "geloforge mcp lock --trust-stdio",
     });
   } else if (!checkMcp) {
     checks.push({
@@ -242,19 +243,27 @@ export async function runProjectDoctor({
     });
   } else {
     try {
-      const mcpCheck = await checkMcpLock({ projectDir, harnessDir, timeoutMs });
+      const mcpCheck = await checkMcpLock({ projectDir, harnessDir, timeoutMs, trustStdio: Boolean(trustStdio) });
       if (mcpCheck.passed) {
         checks.push({
           id: "mcp_lock",
           status: "pass",
           summary: `MCP lock check passed (${mcpCheck.checkedCount} pinned server(s))`,
         });
+      } else if (mcpCheck.status === "untrusted_stdio_blocked") {
+        const blockedCount = mcpCheck.blockedStdioCount ?? mcpCheck.errors.length;
+        checks.push({
+          id: "mcp_lock",
+          status: "warn",
+          summary: `MCP lockfile present at ${MCP_LOCK_PATH}; passive stdio probing skipped for ${blockedCount} server(s) (opt-in required)`,
+          fix: "geloforge mcp lock --check --trust-stdio",
+        });
       } else {
         checks.push({
           id: "mcp_lock",
           status: "fail",
           summary: `MCP tool-surface drift or probe error detected (added=${mcpCheck.addedServers.length}, removed=${mcpCheck.removedServers.length}, drifted=${mcpCheck.driftedServers.length}, errors=${mcpCheck.errors.length})`,
-          fix: "geloforge mcp lock --check",
+          fix: "geloforge mcp lock --check --trust-stdio",
         });
       }
     } catch (err) {
@@ -262,7 +271,7 @@ export async function runProjectDoctor({
         id: "mcp_lock",
         status: "fail",
         summary: redactSecretContent(err.message),
-        fix: "geloforge mcp lock --check",
+        fix: "geloforge mcp lock --check --trust-stdio",
       });
     }
   }

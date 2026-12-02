@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { checkMcpLock, lockMcpServers, UNTRUSTED_STDIO_BLOCKED } from "../core/mcp-lock.mjs";
 import { bootstrapProject } from "../scripts/bootstrap-project.mjs";
 
 const CLI = fileURLToPath(new URL("../scripts/geloforge.mjs", import.meta.url));
@@ -14,6 +15,10 @@ import fs from "node:fs";
 import readline from "node:readline";
 
 const modeFile = process.env.MOCK_MCP_MODE_FILE;
+const spawnMarker = process.env.MOCK_MCP_SPAWN_MARKER;
+if (spawnMarker) {
+  fs.writeFileSync(spawnMarker, "spawned\n");
+}
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 
 rl.on("line", (line) => {
@@ -55,7 +60,7 @@ function cli(cwd, args, expectedStatus = 0) {
   return out;
 }
 
-test("mcp lock pins stdio servers, skips non-stdio entries, and detects tool-surface drift on --check", (t) => {
+test("mcp lock blocks untrusted stdio servers by default and pins/checks when trustStdio: true", async (t) => {
   const temp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "geloforge-mcplock-"));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true, maxRetries: 3 }));
   const project = path.join(temp, "sample project");
@@ -64,6 +69,7 @@ test("mcp lock pins stdio servers, skips non-stdio entries, and detects tool-sur
   cli(project, ["mcp", "init", "--client", "antigravity", "--read-only", "--json"]);
 
   const modeFile = path.join(temp, "mode.txt");
+  const spawnMarker = path.join(temp, "spawned.txt");
   const mockServer = path.join(temp, "mock-mcp.mjs");
   fs.writeFileSync(modeFile, "v1");
   fs.writeFileSync(mockServer, mockMcpServerCode);
@@ -74,7 +80,7 @@ test("mcp lock pins stdio servers, skips non-stdio entries, and detects tool-sur
       mock: {
         command: process.execPath,
         args: [mockServer],
-        env: { MOCK_MCP_MODE_FILE: modeFile, SECRET_API_KEY: dummySecret },
+        env: { MOCK_MCP_MODE_FILE: modeFile, MOCK_MCP_SPAWN_MARKER: spawnMarker, SECRET_API_KEY: dummySecret },
       },
       remote: {
         type: "http",
@@ -83,15 +89,33 @@ test("mcp lock pins stdio servers, skips non-stdio entries, and detects tool-sur
     },
   }, null, 2));
 
-  const preview = JSON.parse(cli(project, ["mcp", "lock", "--dry-run", "--json"]).stdout);
+  // Fail-closed default: omitted or false trustStdio must NOT spawn stdio servers or write lockfile
+  await assert.rejects(
+    () => lockMcpServers({ projectDir: project, dryRun: true }),
+    (err) => err.code === UNTRUSTED_STDIO_BLOCKED && /--trust-stdio/.test(err.message)
+  );
+  await assert.rejects(
+    () => lockMcpServers({ projectDir: project, trustStdio: false }),
+    (err) => err.code === UNTRUSTED_STDIO_BLOCKED && /--trust-stdio/.test(err.message)
+  );
+  const blockedCli = cli(project, ["mcp", "lock", "--dry-run", "--json"], 1);
+  assert.match(blockedCli.stderr, /--trust-stdio/);
+  assert.equal(fs.existsSync(spawnMarker), false, "untrusted stdio server must not be spawned");
+  assert.equal(fs.existsSync(path.join(project, ".geloforge", "mcp-lock.json")), false);
+
+  // Explicit opt-in: trustStdio: true
+  const preview = await lockMcpServers({ projectDir: project, dryRun: true, trustStdio: true });
   assert.equal(preview.dryRun, true);
+  assert.equal(preview.trustStdio, true);
   assert.equal(preview.serverCount, 2);
   assert.equal(preview.skippedCount, 1);
   assert.equal(preview.skipped[0].reason, "non_stdio_skipped");
+  assert.equal(fs.existsSync(spawnMarker), true);
   assert.equal(fs.existsSync(path.join(project, ".geloforge", "mcp-lock.json")), false);
 
-  const locked = JSON.parse(cli(project, ["mcp", "lock", "--json"]).stdout);
+  const locked = await lockMcpServers({ projectDir: project, trustStdio: true });
   assert.equal(locked.action, "locked");
+  assert.equal(locked.trustStdio, true);
   assert.equal(locked.serverCount, 2);
   assert.equal(locked.skippedCount, 1);
 
@@ -100,16 +124,34 @@ test("mcp lock pins stdio servers, skips non-stdio entries, and detects tool-sur
   assert.equal(lockText.includes(dummySecret), false);
   assert.equal(lockText.includes(process.execPath), false);
 
-  const passCheck = JSON.parse(cli(project, ["mcp", "lock", "--check", "--json"]).stdout);
+  // Fail-closed default for checkMcpLock: does NOT spawn stdio servers, returns structured blocked status
+  fs.rmSync(spawnMarker, { force: true });
+  const blockedCheck = await checkMcpLock({ projectDir: project });
+  assert.equal(blockedCheck.passed, false);
+  assert.equal(blockedCheck.status, UNTRUSTED_STDIO_BLOCKED);
+  assert.equal(blockedCheck.trustStdio, false);
+  assert.equal(blockedCheck.checkedCount, 0);
+  assert.equal(blockedCheck.blockedStdioCount, 2);
+  assert.equal(blockedCheck.errors.length, 2);
+  assert.equal(blockedCheck.errors[0].code, UNTRUSTED_STDIO_BLOCKED);
+  assert.match(blockedCheck.errors[0].error, /--trust-stdio/);
+  assert.equal(fs.existsSync(spawnMarker), false, "checkMcpLock without trustStdio must not spawn stdio servers");
+
+  // Explicit opt-in for checkMcpLock: trustStdio: true
+  const passCheck = await checkMcpLock({ projectDir: project, trustStdio: true });
   assert.equal(passCheck.passed, true);
+  assert.equal(passCheck.status, "passed");
+  assert.equal(passCheck.trustStdio, true);
   assert.equal(passCheck.checkedCount, 2);
+  assert.equal(passCheck.blockedStdioCount, 0);
   assert.deepEqual(passCheck.driftedServers, []);
   assert.deepEqual(passCheck.addedServers, []);
   assert.deepEqual(passCheck.removedServers, []);
 
   fs.writeFileSync(modeFile, "drifted");
-  const failCheck = JSON.parse(cli(project, ["mcp", "lock", "--check", "--json"], 1).stdout);
+  const failCheck = await checkMcpLock({ projectDir: project, trustStdio: true });
   assert.equal(failCheck.passed, false);
+  assert.equal(failCheck.status, "failed");
   assert.equal(failCheck.driftedServers.length, 1);
   assert.equal(failCheck.driftedServers[0].name, "mock");
   assert.deepEqual(failCheck.driftedServers[0].changedTools, ["mock_ping"]);

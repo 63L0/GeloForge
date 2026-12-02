@@ -77,30 +77,32 @@ function printMainHelp() {
 Usage:
   geloforge <command> [options]
 
-Commands:
-  init       Initialize a new project Second Brain (supports profiles & --dry-run)
+Core Workflow:
   adopt      Add GeloForge Second Brain to an existing project without overwriting files
+  verify     Run a check, save a checkpoint, and complete the task on verified evidence
+  handoff    Create or inspect a cross-agent file-based handoff record (HANDOFF-NNNN)
+  resume     Show the active task, last check, and next action
+  report     Generate a shareable Markdown/JSON PR & project verification report
+  mcp        Start stdio MCP server, configure clients (mcp init), or pin tools (mcp lock)
+  doctor     Run one-command diagnostics across setup, compatibility, MCP locks, skills, and hooks
+  demo       Run a disposable checkout handoff without an API key
+
+Advanced & Automation:
+  init       Initialize a new project Second Brain (supports profiles & --dry-run)
   task       Create, update, lease, complete, list, or inspect scoped task contracts (TASK-NNNN)
   evidence   Run an explicit command (shell: false) and record EVID-NNNN manifest
-  verify     Run a check, save a checkpoint, and complete the task on verified evidence
   validate   Validate a project's schemas, compatibility, IDs, references, and links
   context    Compile a deterministic, trust-tiered context packet for a task or query
-  skills     Discover, inspect, validate, and security-lint portable SKILL.md packages
-  resume     Show the active task, last check, and next action
-  demo       Run a disposable checkout handoff without an API key
-  handoff    Create or inspect a cross-agent file-based handoff record (HANDOFF-NNNN)
+  status     Inspect project health, operational task state, leases, and Git status
+  recommend  Show ranked Human-in-the-Loop Co-Pilot recommendations & approval inbox
   checkpoint Create, list, inspect, resume, or compact session checkpoints (CHKPT-NNNN)
   compact    Save a recovery checkpoint, build a slim resume packet, and print a fresh-chat prompt
-  report     Generate a shareable Markdown/JSON PR & project verification report
-  recommend  Show ranked Human-in-the-Loop Co-Pilot recommendations & approval inbox
-  autonomous Run opt-in staging audits, review progress, and learn from completed audits
+  skills     Discover, inspect, validate, and security-lint portable SKILL.md packages
+  hooks      Install or preview opt-in Git pre-commit, Claude Code, and Gemini CLI hooks (hooks init)
   loop       Run bounded implement -> verify -> review -> fix coding loop for a task
+  autonomous Run opt-in staging audits, review progress, and learn from completed audits
   proposal   Review, sign, or promote a canonical-document proposal
   worktree   Add, list, or remove isolated local Git worktrees
-  status     Inspect project health, operational task state, leases, and Git status
-  doctor     Run one-command diagnostics across setup, compatibility, MCP locks, skills, and hooks
-  hooks      Install or preview opt-in Git pre-commit, Claude Code, and Gemini CLI hooks (hooks init)
-  mcp        Start stdio MCP server, configure clients (mcp init), or pin tools (mcp lock)
 
 Global Options:
   -h, --help     Show help (use "geloforge <command> --help" for command options)
@@ -344,7 +346,8 @@ Options:
     case "mcp":
       console.log(`Usage: geloforge mcp [serve] [--project <path>] [--read-only]
        geloforge mcp init [--project <path>] [--client <name>] [--read-only] [--dry-run] [--json]
-       geloforge mcp lock [--project <path>] [--client <name>] [--check] [--dry-run] [--timeout-ms <ms>] [--json]
+       geloforge mcp lock [--project <path>] [--client <name>] [--check] [--trust-stdio] [--dry-run] [--timeout-ms <ms>] [--json]
+       geloforge mcp check [--project <path>] [--client <name>] [--trust-stdio] [--timeout-ms <ms>] [--json]
 
 Runs GeloForge's zero-dependency JSON-RPC 2.0 MCP server on stdin/stdout.
 Pins operations to the configured/current project root (when present).
@@ -358,9 +361,10 @@ Options:
   --read-only             Refuse all state-mutating MCP actions
   -h, --help              Show help
 
-Init / Lock options:
+Init / Lock / Check options:
   --client <name>         cursor, vscode, claude, gemini, or antigravity
   --check                 Compare live stdio MCP tool definitions against .geloforge/mcp-lock.json
+  --trust-stdio           Explicitly opt in to spawning configured stdio MCP servers during lock/check
   --timeout-ms <ms>       Probe timeout per stdio server (100-60000, default: 8000)
   --dry-run               Preview changes without writing files
   --json                  Emit structured JSON output
@@ -665,6 +669,11 @@ async function handleAdopt(args) {
   console.log(`Directory   : ${res.destDir}`);
   console.log(`Git Repo    : ${res.gitDetected ? `yes (branch=${res.defaultBranch})` : "no"}`);
   console.log(`Added Files : ${res.files.length}`);
+  if (res.dryRun) {
+    for (const relPath of res.files) {
+      console.log(`  + ${relPath}`);
+    }
+  }
   for (const w of res.warnings) console.log(`  - [WARN] ${w}`);
   if (!res.dryRun && !process.stdin.isTTY && goal === undefined && !parsed.values["skip-planning"]) {
     console.log("Ask the project owner: " + setupQuestion + " If they provide or approve a brief, save it to brain/project-brief.md.");
@@ -1315,6 +1324,7 @@ async function handleReport(args) {
       project: { type: "string", short: "p" },
       task: { type: "string", short: "t" },
       "check-mcp": { type: "boolean", default: false },
+      "trust-stdio": { type: "boolean", default: false },
       "timeout-ms": { type: "string" },
       out: { type: "string", short: "o" },
       "dry-run": { type: "boolean", default: false },
@@ -1336,6 +1346,7 @@ async function handleReport(args) {
     workspaceRoot: WORKSPACE_ROOT,
     taskId: values.task,
     checkMcp: values["check-mcp"],
+    trustStdio: values["trust-stdio"],
     timeoutMs,
     out: values.out,
     dryRun: values["dry-run"],
@@ -1388,6 +1399,7 @@ async function handleMcpLock(args) {
       project: { type: "string", short: "p" },
       client: { type: "string", multiple: true },
       check: { type: "boolean", default: false },
+      "trust-stdio": { type: "boolean", default: false },
       "dry-run": { type: "boolean", default: false },
       "timeout-ms": { type: "string" },
       json: { type: "boolean", default: false },
@@ -1406,22 +1418,36 @@ async function handleMcpLock(args) {
   const timeoutMs = values["timeout-ms"] !== undefined ? parseCheckTimeout(values["timeout-ms"]) : undefined;
   const { projectDir } = resolveProjectDir({ project: values.project, harnessDir: HARNESS_DIR });
   const result = values.check
-    ? await checkMcpLock({ projectDir, harnessDir: HARNESS_DIR, clients: values.client, timeoutMs })
+    ? await checkMcpLock({
+      projectDir,
+      harnessDir: HARNESS_DIR,
+      clients: values.client,
+      timeoutMs,
+      trustStdio: values["trust-stdio"],
+    })
     : await lockMcpServers({
       projectDir,
       harnessDir: HARNESS_DIR,
       clients: values.client,
       timeoutMs,
       dryRun: values["dry-run"],
+      trustStdio: values["trust-stdio"],
     });
   if (values.json) {
     console.log(JSON.stringify(result, null, 2));
   } else if (values.check) {
-    console.log(
-      result.passed
-        ? `MCP lock verified (${result.checkedCount} stdio server(s)): ${result.lockPath}`
-        : `MCP lock check failed (${result.driftedServers.length} drifted, ${result.addedServers.length} added, ${result.removedServers.length} removed, ${result.errors.length} errors)`
-    );
+    if (result.passed) {
+      console.log(`MCP lock verified (${result.checkedCount} stdio server(s)): ${result.lockPath}`);
+    } else if (result.status === "untrusted_stdio_blocked") {
+      const blockedCount = result.blockedStdioCount ?? result.errors.length;
+      console.log(
+        `MCP lock check blocked (${blockedCount} stdio server(s) not spawned). Re-run with --trust-stdio to probe configured stdio servers.`
+      );
+    } else {
+      console.log(
+        `MCP lock check failed (${result.driftedServers.length} drifted, ${result.addedServers.length} added, ${result.removedServers.length} removed, ${result.errors.length} errors)`
+      );
+    }
   } else {
     console.log(
       `${result.dryRun ? "DRY RUN — " : ""}Pinned ${result.serverCount} stdio MCP server(s) to ${result.lockPath} (${result.skippedCount} non-stdio skipped)`
@@ -1492,6 +1518,7 @@ async function handleLoop(args) {
 async function handleMcp(args) {
   if (args[0] === "init") return handleMcpInit(args.slice(1));
   if (args[0] === "lock") return handleMcpLock(args.slice(1));
+  if (args[0] === "check") return handleMcpLock(["--check", ...args.slice(1)]);
   let effectiveArgs = args;
   if (args.length > 0 && (args[0] === "-h" || args[0] === "--help")) {
     printSubHelp("mcp");
@@ -1609,7 +1636,9 @@ function handleHandoff(args) {
     status: parsed.values.status,
     summary: parsed.values.summary,
     nextAction: parsed.values["next-action"],
-    artifactsProduced: (parsed.values.file || []).map(path => ({ path, track: true })),
+    artifactsProduced: parsed.values.file
+      ? parsed.values.file.map((filePath) => ({ path: filePath, track: true }))
+      : undefined,
     completedItems: parsed.values.completed,
     openItems: parsed.values.open,
     unverifiedClaims: parsed.values.claim,
@@ -3084,6 +3113,7 @@ function handleHooks(args) {
     options: {
       project: { type: "string", short: "p" },
       target: { type: "string", multiple: true },
+      "trust-stdio": { type: "boolean", default: false },
       "dry-run": { type: "boolean", default: false },
       json: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
@@ -3100,6 +3130,7 @@ function handleHooks(args) {
     projectDir,
     harnessDir: HARNESS_DIR,
     targets: values.target?.length ? values.target : HOOK_TARGETS,
+    trustStdio: values["trust-stdio"],
     dryRun: values["dry-run"],
   });
   if (values.json) {

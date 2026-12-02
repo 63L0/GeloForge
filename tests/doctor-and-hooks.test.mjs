@@ -156,16 +156,31 @@ test("runProjectDoctor passes on healthy configured project and flags outdated/d
       JSON.stringify({ mcpServers: { mock: { command: process.execPath, args: [mockMcp] } } }, null, 2),
       "utf8"
     );
-    await lockMcpServers({ projectDir, harnessDir: HARNESS_DIR, timeoutMs: 6000 });
+    await lockMcpServers({ projectDir, harnessDir: HARNESS_DIR, timeoutMs: 6000, trustStdio: true });
     initGitCommit(projectDir);
 
+    // Doctor must stay passive (trustStdio: false): never spawn untrusted stdio MCP servers, warn with opt-in fix
     const healthyCli = runCli(["doctor", "--project", projectDir, "--global-dir", isolatedGlobal, "--json"]);
     assert.equal(healthyCli.status, 0, healthyCli.stderr || healthyCli.stdout);
     const healthyJson = JSON.parse(healthyCli.stdout);
     assert.equal(healthyJson.healthy, true);
     assert.equal(healthyJson.counts.fail, 0);
-    assert.equal(healthyJson.checks.find((c) => c.id === "mcp_lock").status, "pass");
+    const mcpCheckRes = healthyJson.checks.find((c) => c.id === "mcp_lock");
+    assert.equal(mcpCheckRes.status, "warn");
+    assert.match(mcpCheckRes.fix, /--trust-stdio/);
     assert.equal(healthyJson.checks.find((c) => c.id === "hooks_configured").status, "pass");
+
+    // CLI mcp check fails closed without --trust-stdio, passes with --trust-stdio
+    const blockedMcpCli = runCli(["mcp", "check", "--project", projectDir, "--json"]);
+    assert.equal(blockedMcpCli.status, 1);
+    const blockedMcpJson = JSON.parse(blockedMcpCli.stdout);
+    assert.equal(blockedMcpJson.passed, false);
+    assert.equal(blockedMcpJson.status, "untrusted_stdio_blocked");
+
+    const trustedMcpCli = runCli(["mcp", "check", "--project", projectDir, "--trust-stdio", "--json"]);
+    assert.equal(trustedMcpCli.status, 0, trustedMcpCli.stderr || trustedMcpCli.stdout);
+    const trustedMcpJson = JSON.parse(trustedMcpCli.stdout);
+    assert.equal(trustedMcpJson.passed, true);
 
     // Corrupt mcp-lock.json -> doctor fails closed with exit code 1 and fix hint
     fs.writeFileSync(path.join(projectDir, MCP_LOCK_PATH), "{broken-json", "utf8");
@@ -174,7 +189,7 @@ test("runProjectDoctor passes on healthy configured project and flags outdated/d
     const brokenJson = JSON.parse(brokenCli.stdout);
     assert.equal(brokenJson.healthy, false);
     assert.equal(brokenJson.checks.find((c) => c.id === "mcp_lock").status, "fail");
-    assert.match(brokenJson.nextActions.join(" "), /geloforge mcp lock --check/);
+    assert.match(brokenJson.nextActions.join(" "), /geloforge mcp lock --check --trust-stdio/);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
   }

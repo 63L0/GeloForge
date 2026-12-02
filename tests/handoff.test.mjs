@@ -485,3 +485,49 @@ context_pack_ref: null
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
   }
 });
+
+test("handoff auto-detects modified/staged/untracked Git files when --file is omitted while honoring explicit --file", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gf-hoff-autodetect-"));
+  try {
+    const projectDir = path.join(tmp, "proj");
+    setupHandoffProject(projectDir, { withGit: true });
+
+    // Create modified, staged, untracked non-ignored, and secret files
+    fs.appendFileSync(path.join(projectDir, "src", "app.mjs"), "export const touched = true;\n", "utf8");
+    fs.writeFileSync(path.join(projectDir, "src", "staged.mjs"), "export const s = 1;\n", "utf8");
+    execFileSync("git", ["-C", projectDir, "add", "src/staged.mjs"], { windowsHide: true, stdio: "ignore" });
+    fs.writeFileSync(path.join(projectDir, "src", "untracked.mjs"), "export const u = 2;\n", "utf8");
+    fs.writeFileSync(path.join(projectDir, ".env"), "API_KEY=secret\n", "utf8");
+
+    // 1. Omitting --file via CLI auto-detects modified/staged/untracked files (excluding .env) with sha256 digests
+    const autoRaw = execFileSync(
+      process.execPath,
+      [CLI_PATH, "handoff", "--project", projectDir, "--task", "TASK-0001", "--json"],
+      { encoding: "utf8", windowsHide: true }
+    );
+    const autoRes = JSON.parse(autoRaw);
+    const autoPaths = autoRes.record.artifacts_produced.map((a) => a.path);
+    assert.ok(autoPaths.includes("src/app.mjs"), `Expected src/app.mjs in ${JSON.stringify(autoPaths)}`);
+    assert.ok(autoPaths.includes("src/staged.mjs"), `Expected src/staged.mjs in ${JSON.stringify(autoPaths)}`);
+    assert.ok(autoPaths.includes("src/untracked.mjs"), `Expected src/untracked.mjs in ${JSON.stringify(autoPaths)}`);
+    assert.ok(!autoPaths.includes(".env"), "Secret .env must never be auto-tracked");
+    assert.ok(
+      autoRes.record.artifacts_produced.every((a) => typeof a.sha256 === "string" && /^[0-9a-f]{64}$/.test(a.sha256)),
+      "Auto-detected Git files must include sha256 digests"
+    );
+
+    // 2. Explicit --file overrides auto-detection and tracks only the requested file
+    const explicitRaw = execFileSync(
+      process.execPath,
+      [CLI_PATH, "handoff", "--project", projectDir, "--task", "TASK-0001", "--file", "src/app.mjs", "--json"],
+      { encoding: "utf8", windowsHide: true }
+    );
+    const explicitRes = JSON.parse(explicitRaw);
+    assert.deepEqual(
+      explicitRes.record.artifacts_produced.map((a) => a.path),
+      ["src/app.mjs"]
+    );
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+  }
+});

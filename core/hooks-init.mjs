@@ -57,7 +57,18 @@ function readExistingHookFile(projectDir, relPath) {
   };
 }
 
-function buildGitPreCommitBlock(eol) {
+function buildGitPreCommitBlock(eol, { trustStdio = false } = {}) {
+  const mcpCheckLines = trustStdio
+    ? [
+        '  if [ -f ".geloforge/mcp-lock.json" ]; then',
+        "    $GELOFORGE_BIN mcp lock --check --trust-stdio || exit 1",
+        "  fi",
+      ]
+    : [
+        '  if [ -f ".geloforge/mcp-lock.json" ]; then',
+        '    echo "[geloforge] MCP live stdio check skipped in pre-commit (re-run \\"geloforge hooks init --trust-stdio\\" to opt in)." >&2',
+        "  fi",
+      ];
   return [
     GIT_START,
     "if command -v geloforge >/dev/null 2>&1; then",
@@ -71,9 +82,7 @@ function buildGitPreCommitBlock(eol) {
     "fi",
     'if [ -n "$GELOFORGE_BIN" ]; then',
     "  $GELOFORGE_BIN validate || exit 1",
-    '  if [ -f ".geloforge/mcp-lock.json" ]; then',
-    "    $GELOFORGE_BIN mcp lock --check || exit 1",
-    "  fi",
+    ...mcpCheckLines,
     "else",
     '  echo "[geloforge] pre-commit skipped: geloforge binary not found in PATH or node_modules." >&2',
     "fi",
@@ -81,7 +90,7 @@ function buildGitPreCommitBlock(eol) {
   ].join(eol);
 }
 
-function planGitHookEdit(projectDir) {
+function planGitHookEdit(projectDir, { trustStdio = false } = {}) {
   const gitAbs = assertSafeWithinRoot(projectDir, ".git");
   const gitStat = fs.lstatSync(gitAbs, { throwIfNoEntry: false });
   if (!gitStat || gitStat.isSymbolicLink() || !gitStat.isDirectory()) {
@@ -103,7 +112,7 @@ function planGitHookEdit(projectDir) {
   const file = readExistingHookFile(projectDir, ".git/hooks/pre-commit");
   const original = file.original;
   const eol = original && original.includes("\r\n") ? "\r\n" : "\n";
-  const block = buildGitPreCommitBlock(eol);
+  const block = buildGitPreCommitBlock(eol, { trustStdio });
 
   let nextContent;
   if (original === null) {
@@ -201,6 +210,7 @@ export function initProjectHooks({
   harnessDir: rawHarnessDir = DEFAULT_HARNESS_DIR,
   targets = HOOK_TARGETS,
   dryRun = false,
+  trustStdio = false,
 } = {}) {
   const resolvedTargets = normalizeTargets(targets);
   const harnessDir = path.resolve(rawHarnessDir || DEFAULT_HARNESS_DIR);
@@ -212,7 +222,7 @@ export function initProjectHooks({
 
     for (const target of resolvedTargets) {
       if (target === "git") {
-        plans.push(planGitHookEdit(projectDir));
+        plans.push(planGitHookEdit(projectDir, { trustStdio: Boolean(trustStdio) }));
       } else if (target === "claude") {
         plans.push(planAgentHookEdit(projectDir, "claude", ".claude/settings.json", "Stop"));
       } else if (target === "gemini") {

@@ -20,8 +20,17 @@ import { withProjectLock } from "./project-lock.mjs";
 import { readRegularFile, sha256 } from "./runtime-files.mjs";
 
 export const MCP_LOCK_PATH = ".geloforge/mcp-lock.json";
+export const UNTRUSTED_STDIO_BLOCKED = "untrusted_stdio_blocked";
 const DEFAULT_PROBE_TIMEOUT_MS = 8000;
 const MAX_TOOL_PAGES = 50;
+
+function createUntrustedStdioError(server) {
+  const err = new Error(
+    `Refusing to spawn untrusted stdio MCP server "${server.name}" from ${server.configPath}. Review its command/args and re-run with --trust-stdio (or { trustStdio: true }) to opt in.`
+  );
+  err.code = UNTRUSTED_STDIO_BLOCKED;
+  return err;
+}
 
 function compareCodepoints(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -149,7 +158,10 @@ function createRpcFramer(onMessage, onError) {
   };
 }
 
-async function probeStdioServer(server, projectDir, timeoutMs) {
+async function probeStdioServer(server, projectDir, timeoutMs, { trustStdio = false } = {}) {
+  if (trustStdio !== true) {
+    throw createUntrustedStdioError(server);
+  }
   const child = spawn(server.command, server.args, {
     cwd: projectDir,
     env: buildProviderEnv(null, server.env),
@@ -361,13 +373,14 @@ export async function lockMcpServers({
   clients = null,
   timeoutMs,
   dryRun = false,
+  trustStdio = false,
 } = {}) {
   const loaded = loadProjectManifestAndState(projectDir, harnessDir);
   const safeTimeout = validateTimeoutMs(timeoutMs);
   const { stdio, skipped } = discoverConfiguredServers(loaded.projectDir, clients);
   const servers = [];
   for (const target of stdio) {
-    servers.push(await probeStdioServer(target, loaded.projectDir, safeTimeout));
+    servers.push(await probeStdioServer(target, loaded.projectDir, safeTimeout, { trustStdio }));
   }
   servers.sort((a, b) => compareCodepoints(serverKey(a), serverKey(b)));
   const lockPayload = {
@@ -391,6 +404,7 @@ export async function lockMcpServers({
     projectDir: loaded.projectDir,
     lockPath: MCP_LOCK_PATH,
     dryRun: Boolean(dryRun),
+    trustStdio: Boolean(trustStdio),
     serverCount: servers.length,
     skippedCount: skipped.length,
     servers,
@@ -406,19 +420,20 @@ export async function checkMcpLock({
   harnessDir,
   clients = null,
   timeoutMs,
+  trustStdio = false,
 } = {}) {
   const loaded = loadProjectManifestAndState(projectDir, harnessDir);
   const safeTimeout = validateTimeoutMs(timeoutMs);
   const lockAbs = assertSafeWithinRoot(loaded.projectDir, MCP_LOCK_PATH);
   const raw = readRegularFile(lockAbs, MAX_MCP_MESSAGE_BYTES);
   if (!raw) {
-    throw new Error(`MCP lock file not found at ${MCP_LOCK_PATH}. Run "geloforge mcp lock" first.`);
+    throw new Error(`MCP lock file not found at ${MCP_LOCK_PATH}. Run "geloforge mcp lock --trust-stdio" first.`);
   }
   let lockData;
   try {
     lockData = JSON.parse(raw.toString("utf8").replace(/^\uFEFF/, ""));
   } catch {
-    throw new Error(`Invalid JSON in ${MCP_LOCK_PATH}. Re-generate with "geloforge mcp lock".`);
+    throw new Error(`Invalid JSON in ${MCP_LOCK_PATH}. Re-generate with "geloforge mcp lock --trust-stdio".`);
   }
   if (!lockData || lockData.version !== 1 || !Array.isArray(lockData.servers)) {
     throw new Error(`Unsupported or corrupt MCP lock schema in ${MCP_LOCK_PATH}.`);
@@ -435,22 +450,27 @@ export async function checkMcpLock({
   const { stdio, skipped } = discoverConfiguredServers(loaded.projectDir, clients);
   const actualMap = new Map();
   const errors = [];
+  const addedServers = [];
+  const removedServers = [];
+  const driftedServers = [];
+
   for (const target of stdio) {
+    const key = serverKey(target);
+    if (!trustStdio && !pinnedMap.has(key)) {
+      addedServers.push({ configPath: target.configPath, name: target.name, actualDigest: null });
+    }
     try {
-      const probed = await probeStdioServer(target, loaded.projectDir, safeTimeout);
+      const probed = await probeStdioServer(target, loaded.projectDir, safeTimeout, { trustStdio });
       actualMap.set(serverKey(probed), probed);
     } catch (err) {
       errors.push({
         configPath: target.configPath,
         name: target.name,
+        ...(err.code ? { code: err.code } : {}),
         error: redactSecretContent(err.message),
       });
     }
   }
-
-  const addedServers = [];
-  const removedServers = [];
-  const driftedServers = [];
 
   for (const [key, actual] of actualMap) {
     if (!pinnedMap.has(key)) {
@@ -472,13 +492,24 @@ export async function checkMcpLock({
     removedServers.length === 0 &&
     driftedServers.length === 0 &&
     errors.length === 0;
+  const blockedStdioCount = errors.filter((e) => e.code === UNTRUSTED_STDIO_BLOCKED).length;
+  const onlyBlockedStdio =
+    blockedStdioCount > 0 &&
+    blockedStdioCount === errors.length &&
+    addedServers.length === 0 &&
+    removedServers.length === 0 &&
+    driftedServers.length === 0;
+  const status = passed ? "passed" : onlyBlockedStdio ? UNTRUSTED_STDIO_BLOCKED : "failed";
 
   return {
     action: "check",
+    status,
     projectDir: loaded.projectDir,
     lockPath: MCP_LOCK_PATH,
+    trustStdio: Boolean(trustStdio),
     passed,
     checkedCount: actualMap.size,
+    blockedStdioCount,
     addedServers,
     removedServers,
     driftedServers,

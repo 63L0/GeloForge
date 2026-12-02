@@ -155,6 +155,7 @@ export async function generateProjectReport(options = {}) {
     harnessDir,
     globalSkillsDir: options.globalSkillsDir,
     checkMcp: Boolean(options.checkMcp),
+    trustStdio: Boolean(options.trustStdio),
     timeoutMs: options.timeoutMs,
   });
 

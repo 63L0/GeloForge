@@ -84,6 +84,30 @@ test("adoptProject safely onboards dirty & clean existing Git repos without alte
     assert.equal(fs.existsSync(path.join(repoDir, "brain")), false);
     assert.deepEqual(snapshotHashes(repoDir), beforeHashes);
 
+    // CLI adopt --dry-run human output must list actual relative file paths while keeping --json intact
+    const cliDryHuman = spawnSync(process.execPath, [CLI_PATH, "adopt", "--dest", repoDir, "--profile", "web", "--dry-run"], {
+      cwd: repoDir,
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    assert.equal(cliDryHuman.status, 0, cliDryHuman.stderr);
+    assert.match(cliDryHuman.stdout, /DRY RUN/);
+    assert.match(cliDryHuman.stdout, /Added Files\s*:\s*\d+/);
+    assert.match(cliDryHuman.stdout, /\+\s+brain\/manifest\.yaml/);
+    assert.match(cliDryHuman.stdout, /\+\s+brain\/state\/current\.yaml/);
+    assert.match(cliDryHuman.stdout, /\+\s+brain\/INDEX\.md/);
+    assert.equal(fs.existsSync(path.join(repoDir, "brain")), false);
+
+    const cliDryJson = spawnSync(process.execPath, [CLI_PATH, "adopt", "--dest", repoDir, "--profile", "web", "--dry-run", "--json"], {
+      cwd: repoDir,
+      encoding: "utf8",
+      windowsHide: true,
+    });
+    assert.equal(cliDryJson.status, 0, cliDryJson.stderr);
+    const parsedDryJson = JSON.parse(cliDryJson.stdout);
+    assert.equal(parsedDryJson.dryRun, true);
+    assert.ok(parsedDryJson.files.includes("brain/manifest.yaml"));
+
     // Passing --with-agent-guides must refuse collision without creating partial brain/ files
     assert.throws(
       () => adoptProject({ dest: repoDir, withAgentGuides: true }),
