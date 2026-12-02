@@ -27,6 +27,7 @@ import { discoverSkills, resolveProjectForSkills } from "./skills.mjs";
 import { suggestProjectSkills } from "./skills-advisor.mjs";
 import { lintDiscoveredSkills, lintSkill } from "./skills-lint.mjs";
 import { draftSkillFromExperience, getSkillHistory, proposeSkillUpdate } from "./skills-lifecycle.mjs";
+import { validateAgainstSchema } from "./json-schema-lite.mjs";
 import { redactSecretContent } from "./path-safety.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -189,6 +190,7 @@ export const MCP_TOOLS = [
         resumeInstructions: { type: "string" },
         evidenceRef: { type: "string" },
         createdBy: { type: "string" },
+        role: { type: "string" },
         status: { type: "string" },
         dryRun: { type: "boolean" },
       },
@@ -217,7 +219,7 @@ export const MCP_TOOLS = [
       properties: {
         action: {
           type: "string",
-          enum: ["list", "show", "validate", "lint", "suggest", "scaffold", "draft", "propose", "history"],
+          enum: ["list", "show", "validate", "lint", "suggest", "scaffold", "draft", "propose", "propose-update", "history"],
         },
         project: { type: "string" },
         name: { type: "string" },
@@ -724,12 +726,39 @@ export function handleMcpMessage(
         };
       }
       const toolArgs = rawArgs || {};
-      if (typeof toolName !== "string" || !MCP_TOOLS.some((t) => t.name === toolName)) {
+      const tool = typeof toolName === "string" ? MCP_TOOLS.find((t) => t.name === toolName) : null;
+      if (!tool) {
         return {
           jsonrpc: "2.0",
           id: msg.id,
           error: { code: -32602, message: `Unknown MCP tool "${String(toolName)}".` },
         };
+      }
+      const normalizedArgs =
+        typeof toolArgs.action === "string"
+          ? { ...toolArgs, action: toolArgs.action.trim().toLowerCase() }
+          : toolArgs;
+      const isExplicitlyBlockedSkillAction =
+        toolName === "geloforge_skills" &&
+        typeof normalizedArgs.action === "string" &&
+        BLOCKED_SKILL_ACTIONS.has(normalizedArgs.action);
+      if (tool.inputSchema && !isExplicitlyBlockedSkillAction) {
+        const validation = validateAgainstSchema(normalizedArgs, tool.inputSchema);
+        if (!validation.valid) {
+          const baseErr = new Error(`Invalid params for tool "${toolName}": ${validation.errors.join("; ")}`);
+          return {
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: {
+              code: -32602,
+              message: formatToolErrorWithHint(toolName, toolArgs, baseErr, ctx),
+              data: {
+                tool: toolName,
+                errors: validation.errors.map((e) => redactSecretContent(e)),
+              },
+            },
+          };
+        }
       }
       try {
         const result = executeToolCall(toolName, toolArgs, ctx);

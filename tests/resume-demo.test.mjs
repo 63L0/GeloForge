@@ -10,6 +10,8 @@ test("checkout demo resumes failed verification, detects scoped drift, and compl
   assert.match(output, /checkout.mjs changed, checkout.test.mjs unchanged/);
   assert.match(output, /Warning: Handoff file changed: checkout.mjs/);
   assert.match(output, /TASK-0001 completed with verified evidence/);
+  assert.doesNotMatch(output, /Details: geloforge resume --task TASK-0001 --details/);
+  assert.match(output, /geloforge adopt --dry-run/);
 });
 
 test("resume limits long summaries and links to full records on demand", async () => {

@@ -246,12 +246,22 @@ function parseScalar(raw, lineNumber, sourceLabel) {
   return s;
 }
 
-function tokenizeLines(text, sourceLabel) {
-  const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  const rawLines = normalized.split("\n");
-  const tokens = [];
+function isBlockScalarIndicator(rawVal) {
+  return rawVal === "|" || rawVal === "|-" || rawVal === "|+" || rawVal === ">" || rawVal === ">-" || rawVal === ">+";
+}
 
-  for (let idx = 0; idx < rawLines.length; idx += 1) {
+function splitRawLines(text) {
+  const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const lines = normalized.split("\n");
+  if (normalized.endsWith("\n")) {
+    lines.pop();
+  }
+  return lines;
+}
+
+function readNextToken(rawLines, startIndex, sourceLabel) {
+  let idx = startIndex;
+  while (idx < rawLines.length) {
     const lineNumber = idx + 1;
     const rawLine = rawLines[idx];
     const indentMatch = rawLine.match(/^[ \t]*/);
@@ -261,72 +271,138 @@ function tokenizeLines(text, sourceLabel) {
     }
     const stripped = stripComment(rawLine, lineNumber, sourceLabel);
     const trimmed = stripped.trim();
+    idx += 1;
     if (trimmed === "") {
       continue;
     }
     if ((trimmed === "---" || trimmed === "...") && leading.length === 0) {
       continue;
     }
-    tokens.push({
-      lineNumber,
-      indent: leading.length,
-      trimmed,
-      rawLine,
-    });
+    return {
+      token: {
+        lineNumber,
+        indent: leading.length,
+        trimmed,
+        rawLine,
+      },
+      nextIndex: idx,
+    };
   }
-  return tokens;
+  return { token: null, nextIndex: rawLines.length };
 }
 
-function parseBlockScalar(tokens, startIndex, parentIndent, indicator) {
+function parseBlockScalar(rawLines, startIndex, parentIndent, indicator, sourceLabel) {
   const mode = indicator[0]; // '|' or '>'
   const chomp = indicator.slice(1); // '' or '-' or '+'
-  const lines = [];
+  const collected = [];
   let blockIndent = null;
   let i = startIndex;
 
-  while (i < tokens.length) {
-    const tok = tokens[i];
-    if (tok.indent <= parentIndent) {
+  while (i < rawLines.length) {
+    const rawLine = rawLines[i];
+    if (/^[ ]*$/.test(rawLine)) {
+      collected.push({ isBlank: true, rawLine });
+      i += 1;
+      continue;
+    }
+    const indentMatch = rawLine.match(/^[ \t]*/);
+    const leading = indentMatch ? indentMatch[0] : "";
+    const leadingSpaces = rawLine.match(/^ */)[0].length;
+    if (blockIndent === null) {
+      if (leadingSpaces <= parentIndent) {
+        if (leading.includes("\t") && leadingSpaces === parentIndent) {
+          throw new Error(`${sourceLabel}:${i + 1}: Tabs are forbidden in YAML indentation`);
+        }
+        break;
+      }
+      blockIndent = leadingSpaces;
+    } else if (leadingSpaces < blockIndent) {
       break;
     }
-    if (blockIndent === null) {
-      blockIndent = tok.indent;
-    }
-    lines.push(tok.rawLine.slice(blockIndent));
+    collected.push({ isBlank: false, content: rawLine.slice(blockIndent) });
     i += 1;
   }
 
-  let joined = mode === ">" ? lines.join(" ") : lines.join("\n");
-  if (chomp !== "-") {
+  let trailingBlanks = 0;
+  while (collected.length > 0 && collected[collected.length - 1].isBlank) {
+    collected.pop();
+    trailingBlanks += 1;
+  }
+
+  const contentLines = collected.map((entry) => {
+    if (!entry.isBlank) {
+      return entry.content;
+    }
+    return blockIndent !== null && entry.rawLine.length > blockIndent
+      ? entry.rawLine.slice(blockIndent)
+      : "";
+  });
+
+  if (contentLines.length === 0) {
+    return {
+      value: chomp === "+" ? "\n".repeat(trailingBlanks) : "",
+      nextIndex: i,
+    };
+  }
+
+  let joined;
+  if (mode === ">") {
+    let out = "";
+    for (let idx = 0; idx < contentLines.length; idx += 1) {
+      const line = contentLines[idx];
+      if (idx === 0) {
+        out += line;
+      } else if (line === "") {
+        out += "\n";
+      } else if (contentLines[idx - 1] === "") {
+        out += `\n${line}`;
+      } else {
+        out += ` ${line}`;
+      }
+    }
+    joined = out;
+  } else {
+    joined = contentLines.join("\n");
+  }
+
+  if (chomp === "+") {
+    joined += "\n".repeat(1 + trailingBlanks);
+  } else if (chomp !== "-") {
     joined += "\n";
   }
   return { value: joined, nextIndex: i };
 }
 
-function parseBlockValue(tokens, index, parentIndent, sourceLabel, allowSameIndentSeq = false) {
-  if (index >= tokens.length) {
+function parseBlockValue(rawLines, index, parentIndent, sourceLabel, allowSameIndentSeq = false) {
+  const peek = readNextToken(rawLines, index, sourceLabel);
+  if (!peek.token) {
     return { value: null, nextIndex: index };
   }
-  const next = tokens[index];
+  const next = peek.token;
   const isSeqStart = next.trimmed === "-" || next.trimmed.startsWith("- ");
   if (isSeqStart && (next.indent > parentIndent || (allowSameIndentSeq && next.indent === parentIndent))) {
-    return parseSequence(tokens, index, next.indent, sourceLabel);
+    return parseSequence(rawLines, index, next.indent, sourceLabel);
   }
   if (next.indent <= parentIndent) {
     return { value: null, nextIndex: index };
   }
   if (isSeqStart) {
-    return parseSequence(tokens, index, next.indent, sourceLabel);
+    return parseSequence(rawLines, index, next.indent, sourceLabel);
   }
-  return parseMapping(tokens, index, next.indent, sourceLabel);
+  return parseMapping(rawLines, index, next.indent, sourceLabel);
 }
 
-function parseSequence(tokens, startIndex, seqIndent, sourceLabel) {
+function parseSequence(rawLines, startIndex, seqIndent, sourceLabel) {
   const arr = [];
   let i = startIndex;
 
-  while (i < tokens.length) {
-    const tok = tokens[i];
+  while (i < rawLines.length) {
+    const peek = readNextToken(rawLines, i, sourceLabel);
+    if (!peek.token) {
+      i = peek.nextIndex;
+      break;
+    }
+    const tok = peek.token;
     if (tok.indent < seqIndent) {
       break;
     }
@@ -339,9 +415,16 @@ function parseSequence(tokens, startIndex, seqIndent, sourceLabel) {
 
     const afterDash = tok.trimmed.slice(1).trim();
     if (afterDash === "") {
-      const child = parseBlockValue(tokens, i + 1, seqIndent, sourceLabel, false);
+      const child = parseBlockValue(rawLines, peek.nextIndex, seqIndent, sourceLabel, false);
       arr.push(child.value);
       i = child.nextIndex;
+      continue;
+    }
+
+    if (isBlockScalarIndicator(afterDash)) {
+      const blk = parseBlockScalar(rawLines, peek.nextIndex, seqIndent, afterDash, sourceLabel);
+      arr.push(blk.value);
+      i = blk.nextIndex;
       continue;
     }
 
@@ -351,24 +434,30 @@ function parseSequence(tokens, startIndex, seqIndent, sourceLabel) {
       const obj = {};
       const itemIndent = tok.indent + 2;
       const { key, rawVal } = inlineMapping;
-      i += 1;
-      if (rawVal === "" || rawVal === "|" || rawVal === "|-" || rawVal === ">" || rawVal === ">-") {
-        if (rawVal === "|" || rawVal === "|-" || rawVal === ">" || rawVal === ">-") {
-          const blk = parseBlockScalar(tokens, i, itemIndent, rawVal);
-          obj[key] = blk.value;
-          i = blk.nextIndex;
-        } else {
-          const child = parseBlockValue(tokens, i, itemIndent, sourceLabel, true);
-          obj[key] = child.value;
-          i = child.nextIndex;
-        }
+      i = peek.nextIndex;
+      if (isBlockScalarIndicator(rawVal)) {
+        const blk = parseBlockScalar(rawLines, i, itemIndent, rawVal, sourceLabel);
+        obj[key] = blk.value;
+        i = blk.nextIndex;
+      } else if (rawVal === "") {
+        const child = parseBlockValue(rawLines, i, itemIndent, sourceLabel, true);
+        obj[key] = child.value;
+        i = child.nextIndex;
       } else {
         obj[key] = parseScalar(rawVal, tok.lineNumber, sourceLabel);
       }
 
       // Consume remaining keys at itemIndent belonging to this same list-item object.
-      while (i < tokens.length && tokens[i].indent >= itemIndent) {
-        const subTok = tokens[i];
+      while (i < rawLines.length) {
+        const subPeek = readNextToken(rawLines, i, sourceLabel);
+        if (!subPeek.token) {
+          i = subPeek.nextIndex;
+          break;
+        }
+        const subTok = subPeek.token;
+        if (subTok.indent < itemIndent) {
+          break;
+        }
         if (subTok.indent > itemIndent) {
           throw new Error(`${sourceLabel}:${subTok.lineNumber}: Unexpected indentation inside sequence mapping`);
         }
@@ -379,13 +468,13 @@ function parseSequence(tokens, startIndex, seqIndent, sourceLabel) {
         if (Object.hasOwn(obj, subKv.key)) {
           throw new Error(`${sourceLabel}:${subTok.lineNumber}: Duplicate key "${subKv.key}"`);
         }
-        i += 1;
-        if (subKv.rawVal === "|" || subKv.rawVal === "|-" || subKv.rawVal === ">" || subKv.rawVal === ">-") {
-          const blk = parseBlockScalar(tokens, i, itemIndent, subKv.rawVal);
+        i = subPeek.nextIndex;
+        if (isBlockScalarIndicator(subKv.rawVal)) {
+          const blk = parseBlockScalar(rawLines, i, itemIndent, subKv.rawVal, sourceLabel);
           obj[subKv.key] = blk.value;
           i = blk.nextIndex;
         } else if (subKv.rawVal === "") {
-          const child = parseBlockValue(tokens, i, itemIndent, sourceLabel, true);
+          const child = parseBlockValue(rawLines, i, itemIndent, sourceLabel, true);
           obj[subKv.key] = child.value;
           i = child.nextIndex;
         } else {
@@ -397,18 +486,23 @@ function parseSequence(tokens, startIndex, seqIndent, sourceLabel) {
     }
 
     arr.push(parseScalar(afterDash, tok.lineNumber, sourceLabel));
-    i += 1;
+    i = peek.nextIndex;
   }
 
   return { value: arr, nextIndex: i };
 }
 
-function parseMapping(tokens, startIndex, mapIndent, sourceLabel) {
+function parseMapping(rawLines, startIndex, mapIndent, sourceLabel) {
   const obj = {};
   let i = startIndex;
 
-  while (i < tokens.length) {
-    const tok = tokens[i];
+  while (i < rawLines.length) {
+    const peek = readNextToken(rawLines, i, sourceLabel);
+    if (!peek.token) {
+      i = peek.nextIndex;
+      break;
+    }
+    const tok = peek.token;
     if (tok.indent < mapIndent) {
       break;
     }
@@ -423,14 +517,14 @@ function parseMapping(tokens, startIndex, mapIndent, sourceLabel) {
     if (Object.hasOwn(obj, key)) {
       throw new Error(`${sourceLabel}:${tok.lineNumber}: Duplicate mapping key "${key}"`);
     }
-    i += 1;
+    i = peek.nextIndex;
 
-    if (rawVal === "|" || rawVal === "|-" || rawVal === ">" || rawVal === ">-") {
-      const blk = parseBlockScalar(tokens, i, mapIndent, rawVal);
+    if (isBlockScalarIndicator(rawVal)) {
+      const blk = parseBlockScalar(rawLines, i, mapIndent, rawVal, sourceLabel);
       obj[key] = blk.value;
       i = blk.nextIndex;
     } else if (rawVal === "") {
-      const child = parseBlockValue(tokens, i, mapIndent, sourceLabel, true);
+      const child = parseBlockValue(rawLines, i, mapIndent, sourceLabel, true);
       obj[key] = child.value;
       i = child.nextIndex;
     } else {
@@ -442,21 +536,23 @@ function parseMapping(tokens, startIndex, mapIndent, sourceLabel) {
 }
 
 export function parseYaml(text, sourceLabel = "<yaml>") {
-  const tokens = tokenizeLines(text, sourceLabel);
-  if (tokens.length === 0) {
+  const rawLines = splitRawLines(text);
+  const firstPeek = readNextToken(rawLines, 0, sourceLabel);
+  if (!firstPeek.token) {
     return null;
   }
-  const first = tokens[0];
+  const first = firstPeek.token;
   if (first.indent !== 0) {
     throw new Error(`${sourceLabel}:${first.lineNumber}: Root YAML element must start at column 0`);
   }
   const result =
     first.trimmed === "-" || first.trimmed.startsWith("- ")
-      ? parseSequence(tokens, 0, 0, sourceLabel)
-      : parseMapping(tokens, 0, 0, sourceLabel);
+      ? parseSequence(rawLines, 0, 0, sourceLabel)
+      : parseMapping(rawLines, 0, 0, sourceLabel);
 
-  if (result.nextIndex < tokens.length) {
-    const leftover = tokens[result.nextIndex];
+  const trailing = readNextToken(rawLines, result.nextIndex, sourceLabel);
+  if (trailing.token) {
+    const leftover = trailing.token;
     throw new Error(`${sourceLabel}:${leftover.lineNumber}: Unexpected trailing YAML token "${leftover.trimmed}"`);
   }
   return result.value;

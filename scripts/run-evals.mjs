@@ -277,13 +277,13 @@ async function runMcpGuardrailsEval(spec) {
       mcpServers: { mock: { command: process.execPath, args: [mockMcp] } },
     }, null, 2));
 
-    const locked = await lockMcpServers({ projectDir, harnessDir: HARNESS_DIR, timeoutMs: 6000 });
+    const locked = await lockMcpServers({ projectDir, harnessDir: HARNESS_DIR, timeoutMs: 6000, trustStdio: true });
     assert.equal(locked.serverCount, 1);
     assert.equal(fs.existsSync(path.join(projectDir, MCP_LOCK_PATH)), true);
-    assert.equal((await checkMcpLock({ projectDir, harnessDir: HARNESS_DIR, timeoutMs: 6000 })).passed, true);
+    assert.equal((await checkMcpLock({ projectDir, harnessDir: HARNESS_DIR, timeoutMs: 6000, trustStdio: true })).passed, true);
 
     fs.writeFileSync(modeFile, "drifted");
-    const drifted = await checkMcpLock({ projectDir, harnessDir: HARNESS_DIR, timeoutMs: 6000 });
+    const drifted = await checkMcpLock({ projectDir, harnessDir: HARNESS_DIR, timeoutMs: 6000, trustStdio: true });
     assert.equal(drifted.passed, false);
     assert.deepEqual(drifted.driftedServers[0].changedTools, [spec.input.mutatedToolName]);
     assert.deepEqual(drifted.driftedServers[0].addedTools, [spec.input.addedToolName]);
@@ -292,8 +292,8 @@ async function runMcpGuardrailsEval(spec) {
       { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "geloforge_task", arguments: { action: spec.input.invalidTaskAction } } },
       { defaultProjectDir: projectDir, harnessDir: HARNESS_DIR }
     );
-    assert.equal(badAction.result.isError, true);
-    assert.match(badAction.result.content[0].text, /Hint: Valid actions:/);
+    assert.equal(badAction.error?.code, -32602);
+    assert.match(badAction.error?.message || "", /Hint: Valid actions:/);
 
     return { driftDetected: true, hintReturned: true };
   } finally {

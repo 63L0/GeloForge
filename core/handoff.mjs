@@ -23,6 +23,7 @@ import {
 import { getGitRepoInfo, getGitStatusScoped } from "./git-utils.mjs";
 import { checkRecordSchemaVersion, loadCompatibilityConfig } from "./compatibility.mjs";
 import { resolveProjectPaths } from "./project-locator.mjs";
+import { withProjectLock } from "./project-lock.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -372,9 +373,12 @@ export function createHandoff(options = {}) {
     throw new Error("Refusing to write handoff containing credential-like content in tool metadata.");
   }
 
-  const warnings = [];
-  const contradictionWarnings = [];
-  const snap = loadProjectSnapshot(projectDir, harnessDir, warnings);
+  const dryRun = Boolean(options.dryRun);
+
+  const execute = () => {
+    const warnings = [];
+    const contradictionWarnings = [];
+    const snap = loadProjectSnapshot(projectDir, harnessDir, warnings);
 
   // Determine task linkage
   const taskId = options.taskId ? options.taskId.trim() : snap.state.active_tasks?.[0] || null;
@@ -441,24 +445,61 @@ export function createHandoff(options = {}) {
     throw new Error(`Invalid --context-pack-ref "${contextPackRef}". Expected CPACK-NNNN.`);
   }
 
-  // Artifacts (if explicitly provided; never fabricate)
+  const gitState = collectGitState(projectDir, warnings);
+
+  // Artifacts (explicit --file entries, or auto-detected from scoped Git status when omitted)
   const artifactsProduced = [];
-  for (const art of options.artifactsProduced || []) {
-    if (!art || typeof art.path !== "string") continue;
-    if (isForbiddenSecretPath(art.path)) {
-      throw new Error(`Refusing secret artifact path in handoff: ${art.path}`);
+  if (options.artifactsProduced !== undefined) {
+    for (const art of options.artifactsProduced || []) {
+      if (!art || typeof art.path !== "string") continue;
+      if (isForbiddenSecretPath(art.path)) {
+        throw new Error(`Refusing secret artifact path in handoff: ${art.path}`);
+      }
+      assertSafeWithinRoot(projectDir, art.path);
+      const purpose = String(art.purpose || "Artifact produced during task execution").trim();
+      if (hasSecretContent(purpose)) {
+        throw new Error(`Refusing credential-like content in artifact purpose for ${art.path}`);
+      }
+      artifactsProduced.push({
+        path: art.path.replace(/\\/g, "/"),
+        purpose,
+        ...(art.track ? { sha256: fileDigest(projectDir, art.path) } : {}),
+        status: ["draft", "proposed", "verified", "rejected"].includes(art.status) ? art.status : "draft",
+      });
     }
-    assertSafeWithinRoot(projectDir, art.path);
-    const purpose = String(art.purpose || "Artifact produced during task execution").trim();
-    if (hasSecretContent(purpose)) {
-      throw new Error(`Refusing credential-like content in artifact purpose for ${art.path}`);
+  } else if (gitState.available && gitState.changed_files.length > 0) {
+    const pp = snap.projectPaths || {};
+    const stateDir = path.posix.dirname(pp.state || "brain/state/current.yaml");
+    const harnessPrefixes = [
+      ".geloforge/",
+      "local-runtime/",
+      `${stateDir}/`,
+      `${pp.handoffs_dir || "handoffs"}/`,
+      `${pp.evidence_dir || "evidence"}/`,
+      `${pp.tasks_dir || "tasks"}/`,
+      `${pp.proposals_dir || "proposals"}/`,
+    ].map((p) => p.replace(/\\/g, "/").replace(/\/+/g, "/"));
+    for (const relPath of gitState.changed_files) {
+      if (isForbiddenSecretPath(relPath) || harnessPrefixes.some((prefix) => relPath.startsWith(prefix))) continue;
+      let abs;
+      try {
+        abs = assertSafeWithinRoot(projectDir, relPath);
+      } catch {
+        continue;
+      }
+      const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+      if (!st || st.isSymbolicLink() || !st.isFile()) continue;
+      try {
+        artifactsProduced.push({
+          path: relPath,
+          purpose: "Auto-detected from Git status",
+          sha256: fileDigest(projectDir, relPath),
+          status: "draft",
+        });
+      } catch (err) {
+        warnings.push(`Skipped auto-detected Git file "${relPath}": ${err.message}`);
+      }
     }
-    artifactsProduced.push({
-      path: art.path.replace(/\\/g, "/"),
-      purpose,
-      ...(art.track ? { sha256: fileDigest(projectDir, art.path) } : {}),
-      status: ["draft", "proposed", "verified", "rejected"].includes(art.status) ? art.status : "draft",
-    });
   }
 
   // Read-only approved decisions & unapproved ADR alerts
@@ -573,7 +614,6 @@ export function createHandoff(options = {}) {
         ? [`Verify task acceptance criteria for ${taskId} before marking complete.`]
         : [];
 
-  const gitState = collectGitState(projectDir, warnings);
   const createdAt = options.createdAt || new Date().toISOString();
 
   const record = {
@@ -637,25 +677,27 @@ export function createHandoff(options = {}) {
     throw new Error(`Refusing to overwrite existing handoff file: ${targetAbs}`);
   }
 
-  const dryRun = Boolean(options.dryRun);
-  if (!dryRun) {
-    atomicWriteFile(targetAbs, yamlText, {
-      allowOverwrite: false,
-      onBeforeCommit: options.onBeforeCommit || null,
-    });
-  }
+    if (!dryRun) {
+      atomicWriteFile(targetAbs, yamlText, {
+        allowOverwrite: false,
+        onBeforeCommit: options.onBeforeCommit || null,
+      });
+    }
 
-  return {
-    id: handoffId,
-    taskId,
-    filePath: targetAbs,
-    relPath: targetRel,
-    dryRun,
-    record,
-    yaml: yamlText,
-    markdown: renderHandoffMarkdown(record),
-    warnings: [...warnings, ...contradictionWarnings],
+    return {
+      id: handoffId,
+      taskId,
+      filePath: targetAbs,
+      relPath: targetRel,
+      dryRun,
+      record,
+      yaml: yamlText,
+      markdown: renderHandoffMarkdown(record),
+      warnings: [...warnings, ...contradictionWarnings],
+    };
   };
+
+  return dryRun ? execute() : withProjectLock(projectDir, execute);
 }
 
 export function inspectHandoff(options = {}) {

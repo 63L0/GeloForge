@@ -397,8 +397,16 @@ export function adoptProject(options = {}) {
   const createdFiles = [];
   const createdDirs = [];
 
+  // Note: `withProjectLock` requires `brain/manifest.yaml` to already exist, so pre-adoption
+  // concurrency is gated by writing `brain/manifest.yaml` first with exclusive `wx` (O_CREAT|O_EXCL).
+  // Any concurrent adoption racing on the same directory fails immediately on `EEXIST` before writing.
+  const writeOrder = [
+    ...orderedFiles.filter((f) => f.relPath === "brain/manifest.yaml"),
+    ...orderedFiles.filter((f) => f.relPath !== "brain/manifest.yaml"),
+  ];
+
   try {
-    for (const file of orderedFiles) {
+    for (const file of writeOrder) {
       const parentRel = path.posix.dirname(file.relPath);
       if (parentRel && parentRel !== ".") {
         createDirsTracked(destDir, parentRel, createdDirs);

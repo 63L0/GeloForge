@@ -366,7 +366,56 @@ export function redactSecretContent(text) {
   return out;
 }
 
-export function atomicWriteFile(resolvedOutPath, content, { allowOverwrite = true, onBeforeCommit = null, mode } = {}) {
+const TRANSIENT_WINDOWS_RENAME_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSync(ms) {
+  if (ms <= 0) {
+    return;
+  }
+  Atomics.wait(SLEEP_BUF, 0, 0, ms);
+}
+
+function renameSyncWithRetry(
+  tempPath,
+  resolvedOutPath,
+  {
+    renameFn = fs.renameSync,
+    maxAttempts = 5,
+    baseDelayMs = 15,
+    platform = process.platform,
+  } = {}
+) {
+  const attempts = platform === "win32" ? Math.max(1, maxAttempts) : 1;
+  let lastErr;
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      renameFn(tempPath, resolvedOutPath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (attempt >= attempts || !TRANSIENT_WINDOWS_RENAME_CODES.has(err?.code)) {
+        throw err;
+      }
+      sleepSync(baseDelayMs * attempt);
+    }
+  }
+  throw lastErr;
+}
+
+export function atomicWriteFile(
+  resolvedOutPath,
+  content,
+  {
+    allowOverwrite = true,
+    onBeforeCommit = null,
+    mode,
+    maxRenameAttempts = 5,
+    renameRetryDelayMs = 15,
+    _renameFn = fs.renameSync,
+    _platform = process.platform,
+  } = {}
+) {
   const parent = path.dirname(resolvedOutPath);
   fs.mkdirSync(parent, { recursive: true });
   if (!allowOverwrite && fs.existsSync(resolvedOutPath)) {
@@ -381,7 +430,12 @@ export function atomicWriteFile(resolvedOutPath, content, { allowOverwrite = tru
     if (!allowOverwrite && fs.existsSync(resolvedOutPath)) {
       throw new Error(`Refusing to overwrite existing file: ${resolvedOutPath}`);
     }
-    fs.renameSync(tempPath, resolvedOutPath);
+    renameSyncWithRetry(tempPath, resolvedOutPath, {
+      renameFn: _renameFn,
+      maxAttempts: maxRenameAttempts,
+      baseDelayMs: renameRetryDelayMs,
+      platform: _platform,
+    });
   } catch (err) {
     try {
       if (fs.existsSync(tempPath)) {

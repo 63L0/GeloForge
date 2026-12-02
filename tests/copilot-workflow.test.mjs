@@ -1150,8 +1150,8 @@ test("MCP stdio enforces framing size bounds, malformed frame recovery, root con
       },
       { defaultProjectDir: projectA }
     );
-    assert.equal(invalidTaskAction.result.isError, true);
-    assert.match(invalidTaskAction.result.content[0].text, /Hint: Valid actions: .* Example:/);
+    assert.equal(invalidTaskAction.error?.code, -32602);
+    assert.match(invalidTaskAction.error?.message || "", /Hint: Valid actions: .* Example:/);
 
     const missingContextTarget = handleMcpMessage(
       {

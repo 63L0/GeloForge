@@ -22,6 +22,8 @@ function runCli(args) {
 test("geloforge CLI handles help, version, and unknown command errors cleanly", () => {
   const help = runCli(["--help"]);
   assert.equal(help.status, 0);
+  assert.match(help.stdout, /Core Workflow:/);
+  assert.match(help.stdout, /Advanced & Automation:/);
   assert.match(help.stdout, /init/);
   assert.match(help.stdout, /validate/);
   assert.match(help.stdout, /context/);

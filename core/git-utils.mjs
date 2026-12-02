@@ -121,6 +121,9 @@ export function getGitStatusScoped(projectDir, warnings = null) {
         filePath = filePath.slice(prefixSlash.length);
       }
       if (!filePath) continue;
+      if (/^\.geloforge\/(?:\.state\.lock(?:\..+)?|\.tx-journal\.json)$/.test(filePath)) {
+        continue;
+      }
       entryCount += 1;
       if (isForbiddenSecretPath(filePath)) {
         if (Array.isArray(warnings)) {

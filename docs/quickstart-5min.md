@@ -11,6 +11,8 @@ Adopt an existing repository, create a scoped task, and hand it off with command
 
 The examples use `npx` to run the published package directly from npm.
 
+> **Want to see it first without touching any repo?** Run `npx geloforge demo` to execute a disposable checkout handoff in a temporary directory — no account or API key required.
+
 ---
 
 ## Step 1: Adopt an Existing Repo (or Initialize a New One)
@@ -20,7 +22,7 @@ Inside your repository root:
 ```bash
 cd /path/to/your-project
 
-# Preview what will be added without writing anything
+# Preview the exact relative file paths that will be added, updated, or skipped
 npx geloforge adopt --dry-run
 
 # Add Second Brain (brain/ and tasks/) without modifying existing source files or README.md
@@ -80,10 +82,11 @@ npx geloforge verify -- node --test
 
 ---
 
-## Step 5: Hand Off Between Sessions or AI Tools & Validate
+## Step 5: Hand Off, Resume, Report & Validate
 
 ```bash
 # Create an auditable handoff packet separating verified EVID-* from unverified claims
+# (Modified Git files are auto-detected when --file is omitted; pass --file <path> to pin specific files)
 npx geloforge handoff \
   --task TASK-0001 \
   --from-tool codex --to-tool gemini-cli \
@@ -91,10 +94,14 @@ npx geloforge handoff \
   --claim "Manual edge-case review looks complete" \
   --next-action "Inspect EVID-0001 and merge PR"
 
-# Inspect a received handoff & verify whole Second Brain integrity
+# Pick up in the next session, inspect the handoff, and generate a PR report
+npx geloforge resume --details
 npx geloforge handoff --inspect handoffs/HANDOFF-0001-task-0001.yaml
+npx geloforge report --task TASK-0001
 npx geloforge validate
 ```
+
+For MCP tool pinning (`mcp lock --check --trust-stdio`), bounded coding loops, autonomous audits, and the full 23-command reference, see the [Advanced Guide](./advanced/README.md).
 
 ---
 
