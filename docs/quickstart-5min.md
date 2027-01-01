@@ -13,15 +13,13 @@ The examples use `npx` to run the published package directly from npm.
 
 ### Try a handoff before adopting
 
-The demo is available in the [v0.11.0 source release](https://github.com/63L0/GeloForge/releases/tag/v0.11.0). From a directory without an existing GeloForge folder, run the following commands.
+Run the [v0.11.0 demo](https://github.com/63L0/GeloForge/releases/tag/v0.11.0) from npm.
 
 ```sh
-git clone --depth 1 --branch v0.11.0 https://github.com/63L0/GeloForge.git
-cd GeloForge
-node scripts/geloforge.mjs demo
+npx --yes geloforge@0.11.0 demo
 ```
 
-The demo uses a temporary checkout example and needs no account or API key. Switch back to your own project before continuing.
+The demo uses a temporary checkout example and needs no account or API key. [Watch the 30-second replay](https://github.com/63L0/GeloForge/releases/download/v0.11.0/GeloForge-30s.mp4) or [share feedback](https://github.com/63L0/GeloForge/issues/48).
 
 ---
 
