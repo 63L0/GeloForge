@@ -35,6 +35,14 @@ test("explicit lockfile checks preserve freshness above 256 KiB and reject overs
     "-e", "JSON.parse(require('fs').readFileSync('package-lock.json'));require('fs').writeFileSync('ran','yes')"];
   fs.truncateSync(file, 8 * 1024 * 1024 + 1);
   assert.match(cli(root, args, 1).stderr, /package-lock\.json.*8388609.*8388608/);
+  const exactLimit = 8 * 1024 * 1024;
+  const exactBody = body + " ".repeat(exactLimit - Buffer.byteLength(body, "utf8"));
+  assert.equal(Buffer.byteLength(exactBody, "utf8"), exactLimit);
+  fs.writeFileSync(file, exactBody);
+  const exactOut = JSON.parse(cli(root, args, 0).stdout);
+  assert.ok(fs.existsSync(path.join(root, "ran")));
+  assert.ok(exactOut);
+  fs.rmSync(path.join(root, "ran"));
   fs.writeFileSync(file, body + " ghp_" + "A".repeat(36));
   assert.match(cli(root, args, 1).stderr, /unsafe/i);
   assert.ok(!fs.existsSync(path.join(root, "ran")));
