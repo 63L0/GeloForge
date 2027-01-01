@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { bootstrapProject } from "../scripts/bootstrap-project.mjs";
 import { compileContext, PROFILE_BUDGETS } from "../core/context-compiler.mjs";
+import { handleMcpMessage } from "../core/mcp-server.mjs";
 import { validateAgainstSchema } from "../core/json-schema-lite.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -250,6 +251,53 @@ summary: "Working on JWT authentication."
     execFileSync("git", ["-C", projectDir, "commit", "-m", "Fixture commit"], { windowsHide: true, stdio: "ignore" });
   }
 }
+
+test("quick MCP context bounds omission metadata while preserving the full packet on request", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gf-mcp-quick-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const projectDir = path.join(root, "proj");
+  createRichFixture(projectDir, { withGit: false });
+  const decisions = path.join(projectDir, "brain", "decisions");
+  const unrelated = fs.readFileSync(path.join(decisions, "ADR-0002-billing-ledger.md"), "utf8");
+  const call = args => handleMcpMessage({
+    jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "geloforge_context", arguments: { task: "TASK-0001", ...args } },
+  }, { defaultProjectDir: projectDir, readOnly: true });
+  const context = args => {
+    const reply = call(args);
+    assert.equal(reply.result?.isError, false, reply.error?.message || reply.result?.content[0].text);
+    return JSON.parse(reply.result.content[0].text);
+  };
+  const small = context({ profile: "quick", budget: 32000 });
+  assert.ok(small.stats.omittedCount <= 5);
+  assert.equal(small.manifest.omitted_candidates.length, small.stats.omittedCount);
+  assert.equal(small.stats.omittedCandidatesTruncated, undefined);
+  for (let i = 3; i < 103; i++) {
+    const id = "ADR-" + String(i).padStart(4, "0");
+    fs.writeFileSync(path.join(decisions, id + "-ledger.md"), unrelated.replaceAll("ADR-0002", id));
+  }
+  const opts = { profile: "quick", budget: 500 };
+  const quick = context(opts);
+  assert.notEqual(quick.manifest.effective_profile, "quick");
+  assert.ok(quick.stats.omittedCount >= 100);
+  assert.equal(quick.manifest.omitted_candidates.length, 5);
+  assert.equal(quick.stats.omittedCandidatesTruncated, true);
+  const full = context({ ...opts, includeAllOmissions: true });
+  assert.equal(full.manifest.omitted_candidates.length, quick.stats.omittedCount);
+  assert.deepEqual(quick.manifest.omitted_candidates, full.manifest.omitted_candidates.slice(0, 5));
+  assert.equal(quick.markdown, full.markdown);
+  assert.deepEqual(quick.manifest.included_documents, full.manifest.included_documents);
+  assert.equal(quick.manifest.cache_key, full.manifest.cache_key);
+  assert.deepEqual(quick.warnings, full.warnings);
+  const compiled = compileContext({ projectDir, taskId: "TASK-0001", ...opts });
+  assert.deepEqual(full.manifest.omitted_candidates, compiled.manifest.omitted_candidates);
+  for (const args of [{}, { profile: "working" }, { profile: "deep" }]) {
+    const result = context(args);
+    assert.ok(result.stats.omittedCount >= 100);
+    assert.equal(result.manifest.omitted_candidates.length, result.stats.omittedCount);
+  }
+  assert.equal(call({ ...opts, includeAllOmissions: "false" }).error?.code, -32602);
+});
 
 test("compileContext produces deterministic task packet, valid CPACK manifest, and respects trust tiers", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gf-ctx-"));

@@ -2,6 +2,36 @@
 
 All notable changes to GeloForge are recorded in this file.
 
+## Unreleased
+
+## [0.11.0] — 2027-01-01
+
+### Evidence and handoffs
+
+- Track explicitly selected files up to 8 MiB each for evidence and handoffs. Automatic Git discovery retains its 256 KiB limit per file. Oversized inputs report the filename and byte limits.
+- Document a cross-agent review, a fresh session recovery check and measured context sizes in the [field test](./docs/field-test.md).
+
+### MCP, validation and reports
+
+- Limit quick MCP omission lists to five entries. Use `stats.omittedCount` for the total or pass `includeAllOmissions: true` for the full list. Clients with pinned tool schemas will see a change to `geloforge_context`.
+- Resolve percent-encoded relative Markdown paths during adoption and validation. Check the decoded target against the project boundary.
+- Show required criterion counts above project structure in reports. Resume completed tasks from their completion checkpoint and retire earlier handoff advice.
+
+### Verification and review
+
+- Commit verified task completion and the success checkpoint together for `verify`, `finish` and the coding loop. Validate loop `covers` before provider execution and support `verifyFiles`.
+- Require explicit scope, privacy and acceptance checks from configured reviewers. Retry malformed reviews separately, keep suggestions advisory and pause on unconfirmed behavior findings.
+- Label caller-declared criterion links in reports, identify comparable earlier failures and exercise an independent whitespace regression. Add a paired workflow-guide benchmark fixture.
+
+### Task workflow
+
+- Add `start`, `finish` and opt-in criterion coverage with `--covers`. Show pending, failed and stale criteria in resume and reports.
+- Route bug fixes and relevant saved corrections into optional context. Add `remember` with preview by default.
+- Show recovery guidance after a failed or incomplete check and a fresh-chat prompt in detailed resume output.
+
+- `resume` now separates saved handoff advice from the current next step when tracked files drift or a newer check arrives. It preserves blockers and orders task checks by capture time.
+- Simplify the starter agent instructions and include a single bug fix checklist with `init` and `adopt --with-agent-guides`.
+
 ## [0.10.2] — 2026-11-23
 
 - Keep earlier failed checks in the task history and allow a fresh passing check to complete the task.

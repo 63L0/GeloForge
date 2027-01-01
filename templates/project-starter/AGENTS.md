@@ -19,9 +19,11 @@ Read shared project memory in priority order before proposing or implementing ch
 - Owner approval (`APPR-NNNN`) is required for requirement changes, architecture decisions, security boundaries, spend/paid APIs, and destructive or external mutations.
 - Never commit secrets (`.env*`, keys, tokens) to this repository.
 
-## Human-in-the-Loop Co-Pilot Protocol
+## Working on a task
 
-- **Recommend, don't assume:** When multiple architectural or product approaches exist, present options + trade-offs and run `geloforge recommend` to check pending human approvals.
-- **Load task context and skills:** Before auditing, debugging, or changing the project, call `geloforge_context` with `skills: true` and the task ID or a short query. If MCP is unavailable, use `geloforge context --query "<task description>" --skills --profile quick`, or pass `--task TASK-NNNN` in place of `--query`. Follow relevant skills from the returned context. If none match, continue with the project rules. In the handoff, record which skills you used or that none matched.
-- **Prevent context rot:** Mark finished tasks `done` and save state with `geloforge checkpoint create` before switching sessions.
-- **Coordinate across IDEs:** Claim a cooperative lease (`geloforge task claim --task TASK-NNNN --tool <ide> --session <id> --role <role> --scope "<path>"`) before concurrent editing, and release it when finished.
+1. **Resume.** Run `geloforge resume`. Choose `--task TASK-NNNN` if needed. Check blockers and file changes before following a handoff.
+2. **Load context.** Call `geloforge_context` with `skills: true` and a task ID or query. CLI fallback is `geloforge context --task TASK-NNNN --skills --profile quick`. Follow relevant skills or the project rules if none match. For bugs, see the [bug fix checklist](./brain/workflows/bugfix.md).
+3. **Coordinate.** Use `geloforge recommend` for pending approvals. Present trade-offs for product or architecture decisions. Claim a task lease before concurrent edits and release it afterward.
+4. **Finish or hand off.** For tasks created with `start --criteria`, map each tested behavior with `--covers N`. Use `geloforge evidence capture` for intermediate checks and `geloforge finish` to close. Before switching sessions, save a checkpoint and hand off the next action, evidence and skills used (or none).
+
+For recurring mistakes, prefer a shared validation rule or regression check that catches an earlier failure. Preview judgment calls with `geloforge remember "…"`. Save with `--save` only after user review. Lessons are advisory.

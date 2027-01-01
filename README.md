@@ -20,13 +20,15 @@ AI coding sessions lose context across chats, switch tools mid-task, and claim "
 
 ## Quick start
 
-Try a disposable end-to-end handoff with no API key or repo changes:
+With Node.js 20 or newer, run the demo from the root of this checkout. It uses a temporary project, needs no API key and leaves your repository untouched.
 
 ```bash
-npx geloforge demo
+node scripts/geloforge.mjs demo
 ```
 
-Or adopt an existing Git repository in 3 steps:
+Watch a failed check become stale after an edit, then pass on a fresh run. [See the demo output and field results](./docs/field-test.md), including where a short manual handoff used fewer tokens.
+
+For an existing Git repository, the examples below use the published npm version via `npx`. To use unreleased changes instead, replace `npx geloforge` with `node /absolute/path/to/GeloForge/scripts/geloforge.mjs` from your target repository. You only need GeloForge and Node.js.
 
 ### 1. Preview and adopt
 
@@ -52,13 +54,41 @@ A failing command records `status: "draft"` evidence and keeps the task open. A 
 ```bash
 npx geloforge handoff --task TASK-0001 --from-tool claude-code --to-tool codex \
   --next-action "Review EVID-0001 and open PR"
-npx geloforge resume --details
+npx geloforge resume --task TASK-0001 --details
 npx geloforge report --task TASK-0001
 ```
 
-When `--file` is omitted, `handoff` auto-detects modified Git files; pass repeatable `--file <path>` to track specific files explicitly.
+Use `--file` for each input that can invalidate a check, including tests and lockfiles. Explicit inputs support up to 8 MiB each. When `--file` is omitted, `handoff` auto-detects modified Git files with a 256 KiB limit per file.
+
+Use `resume` alone for a single active task. After a successful `verify` closes it, specify its ID as above. If a checked file changes, `Next:` recommends reviewing the diff and rerunning the check. `Handoff suggested:` preserves the earlier advice. Recorded blockers take priority. Resume never runs the check or changes a receipt.
+
+New projects and `adopt --with-agent-guides` include an optional [bug fix checklist](./templates/project-starter/brain/workflows/bugfix.md). Plain `adopt` and existing projects need no extra files.
+
+### Optional workflow for tasks with several requirements
+
+Use the local CLI from this checkout during development. The examples below assume the CLI is on your PATH and the checkout tests exist.
+
+```bash
+geloforge start "Fix checkout" --criteria "Reject blank emails" --criteria "Accept valid emails"
+geloforge resume
+geloforge finish --file checkout.mjs --file checkout.test.mjs --covers 1 --covers 2 -- node --test checkout.test.mjs
+```
+
+- `start` creates one active task, shows relevant context paths, and lists active leases and open conflicts. For a matching bug fix, the context compiler can include the optional checklist within budget. Use `geloforge context --task TASK-0001 --skills` with the actual task ID to read the packet.
+- `start --criteria` and `task new --require-criteria --criteria ...` enable required coverage. Other tasks keep the original verification behavior. Use this checkout for all tools working on a coverage-enabled project because older strict schema validators may reject the new fields.
+- `--covers` is your assertion about which behaviors a command tests. GeloForge checks the receipt, task ID, exact criterion text and freshness of any tracked inputs. It cannot infer whether a test is sufficient or detect edits to inputs you omit from `--file`. For separate checks, use `evidence capture --task TASK-0001 --covers 1 -- ...` first and `finish --covers 2 -- ...` for the last one.
+- `finish` uses the same verification path as `verify`. A passing check can still leave the task open with a nonzero exit if coverage is incomplete. Review `resume` or `report` for the evidence behind each criterion. A newer failed check for the same criterion or a change to tracked inputs requires another passing check.
+- Human-readable failures show recovery advice. `resume --details` gives a prompt for a fresh chat. Run `compact --task TASK-0001` to save a checkpoint before switching. No background process watches your session.
+
+Preview a correction with `geloforge remember "Trim checkout values before validation."`. Repeat with `--save` after reviewing it. Optionally add `--task TASK-0001` to record its source. Exact repeats leave the first file unchanged. Review or remove the Markdown file in `brain/lessons/` if the advice changes. Corrections and bug fix guides are advisory and excluded by `context --exclude-unverified`.
+
+For a bug fix, first run the targeted check on the broken version. Confirm the failure demonstrates the bug, then run the same assertion after the fix. Track the test file as well as source. For numbered criteria, `report` highlights earlier nonzero failures with the same displayed command and at least one unchanged tracked input. Confirm the cause yourself. A green check alone cannot show that every edge case was tested.
+
+Using a configured reviewer? See the [loop configuration and required review fields](./docs/advanced-usage.md#2-bounded-coding-loop-geloforge-loop) before upgrading. Legacy reviewer outputs that omit required checks now block completion.
 
 ## See it in action
+
+Quick `geloforge_context` requests return up to five omitted documents and a total count. Pass `includeAllOmissions: true` for the [full omission list](docs/advanced-usage.md#quick-mcp-context).
 
 Configure your editor's MCP client and pin tool schemas locally:
 

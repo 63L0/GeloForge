@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { bootstrapProject } from "../scripts/bootstrap-project.mjs";
+import { validateReviewResponse } from "../core/coding-loop.mjs";
 
 const CLI = fileURLToPath(new URL("../scripts/geloforge.mjs", import.meta.url));
 
@@ -65,19 +66,20 @@ if (provider === "codex") {
   fs.writeFileSync(reviewCountFile, String(reviewTurn));
   fs.appendFileSync(eventsPath, JSON.stringify({ role: "reviewer", reviewTurn, cwd: process.cwd() }) + "\n");
 
+  const checks = ["scope_out", "secret_pii", "acceptance_criteria"].map(rule => ({rule, passed:true}));
   let payload;
   if (mode === "policy-fail-first") {
     payload = reviewTurn === 1
       ? {
           verdict: "approve",
           summary: "Contradictory failed policy check.",
-          policy_checks: [{ rule: "Respect scope_out", passed: false }],
+          policy_checks: checks.map(c => ({ ...c, passed: c.rule !== "scope_out" })),
           findings: [],
         }
       : {
           verdict: "approve",
           summary: "All policy checks passed.",
-          policy_checks: [{ rule: "Respect scope_out", passed: true }],
+          policy_checks: checks,
           findings: [],
         };
   } else {
@@ -85,16 +87,17 @@ if (provider === "codex") {
       ? {
           verdict: "request_changes",
           summary: "Cleanup marker remains in diff.",
-          policy_checks: [{ rule: "No temporary cleanup markers", passed: false }],
-          findings: [{ severity: "blocking", file: "src/answer.mjs", message: "Remove needs-cleanup comment" }],
+          policy_checks: checks.map(c => ({ ...c, passed: c.rule !== "scope_out" })),
+          findings: [{ severity: "blocking", rule: "scope_out", file: "src/answer.mjs", message: "Remove needs-cleanup comment" }],
         }
       : {
           verdict: "approve",
           summary: "Deterministic gate and diff review passed.",
-          policy_checks: [{ rule: "No temporary cleanup markers", passed: true }],
+          policy_checks: checks,
           findings: [],
         };
   }
+  if (fs.existsSync(new URL("./omit-checks", stateDir))) delete payload.policy_checks;
   console.log(JSON.stringify({ response: JSON.stringify(payload) }));
 }
 `;
@@ -106,7 +109,7 @@ function cli(cwd, args, expectedStatus = 0) {
   return out;
 }
 
-function setupLoopProject(t, { maxFixRounds = 2, withReviewer = true, alwaysFail = false, policyFailFirst = false } = {}) {
+function setupLoopProject(t, { maxFixRounds = 2, withReviewer = true, alwaysFail = false, policyFailFirst = false, strict = false } = {}) {
   const temp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "geloforge-loop-"));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true, maxRetries: 3 }));
   const project = path.join(temp, "loop project");
@@ -137,7 +140,8 @@ function setupLoopProject(t, { maxFixRounds = 2, withReviewer = true, alwaysFail
   };
   fs.mkdirSync(path.join(project, "local-runtime"), { recursive: true });
   fs.writeFileSync(path.join(project, "local-runtime", "loop.json"), JSON.stringify(config, null, 2));
-  cli(project, ["task", "new", "--title", "Fix answer module", "--activate", "--criteria", "answer() returns 42"]);
+  cli(project, ["task", "new", "--title", "Fix answer module", "--activate", "--criteria", "answer() returns 42",
+    "--scope-out", "No temporary cleanup markers", ...(strict ? ["--require-criteria"] : [])]);
 
   const events = () => {
     const file = path.join(temp, "events.jsonl");
@@ -198,10 +202,66 @@ test("coding loop stops bounded after maxFixRounds when deterministic verify kee
 });
 
 test("coding loop rejects reviewer approve verdict when any policy_check fails (fail-closed)", (t) => {
-  const { project } = setupLoopProject(t, { maxFixRounds: 1, policyFailFirst: true });
+  const { project, events } = setupLoopProject(t, { maxFixRounds: 1, policyFailFirst: true });
   const res = JSON.parse(cli(project, ["loop", "run", "--config", "local-runtime/loop.json", "--json"]).stdout);
   assert.equal(res.status, "completed");
-  assert.equal(res.roundsUsed, 1);
-  assert.equal(res.implementAttempts, 2);
-  assert.deepEqual(res.review.policy_checks, [{ rule: "Respect scope_out", passed: true }]);
+  assert.equal(res.roundsUsed, 0);
+  assert.equal(res.implementAttempts, 1);
+  assert.deepEqual(events().map(e => e.role), ["implementer", "reviewer", "reviewer"]);
+  assert.equal(res.review.policy_checks.length, 3);
+  assert.ok(res.review.policy_checks.every(c => c.passed));
+});
+
+test("strict loop validates coverage before starting providers, then commits consistent state", (t) => {
+  const { project, events } = setupLoopProject(t, { strict: true, withReviewer: false });
+  const file = "local-runtime/loop.json";
+  const args = ["loop", "run", "--config", file, "--json"];
+  const config = JSON.parse(fs.readFileSync(path.join(project, file)));
+  for (const covers of [[], [2], ["1"]]) {
+    fs.writeFileSync(path.join(project, file), JSON.stringify({ ...config, covers }));
+    assert.match(cli(project, args, 1).stderr, /coverage|covers/);
+  }
+  assert.deepEqual(events(), []);
+  const checkpoints = () => JSON.parse(cli(project, ["checkpoint", "list", "--json"]).stdout).checkpoints;
+  assert.equal(checkpoints().length, 0);
+  fs.writeFileSync(path.join(project, file), JSON.stringify({ ...config, covers: [1], verifyFiles: ["src/answer.mjs"] }));
+  const result = JSON.parse(cli(project, args).stdout);
+  assert.equal(result.status, "completed");
+  const [snapshot] = checkpoints();
+  assert.equal(snapshot.id, result.checkpointId);
+  assert.deepEqual(snapshot.active_tasks, []);
+  assert.equal(snapshot.verification_evidence_ref, result.evidenceId);
+  const report = JSON.parse(cli(project, ["report", "--task", result.taskId, "--json"]).stdout);
+  assert.equal(report.tasks[0].coverage[0].status, "covered");
+  fs.writeFileSync(path.join(project, "src/answer.mjs"), "export const answer = () => 41;");
+  assert.match(cli(project, ["resume", "--task", result.taskId]).stdout, /#1 stale/);
+});
+
+test("omitted checks block review without a speculative code edit", t => {
+  const { project, temp, events } = setupLoopProject(t, { policyFailFirst: true });
+  fs.writeFileSync(path.join(temp, "omit-checks"), "");
+  const result = JSON.parse(cli(project, ["loop", "run", "--config", "local-runtime/loop.json", "--json"], 1).stdout);
+  assert.equal(result.reason, "review_invalid");
+  assert.deepEqual(events().map(e => e.role), ["implementer", "reviewer", "reviewer"]);
+  assert.equal(JSON.parse(cli(project, ["task", "show", result.taskId, "--json"]).stdout).record.status, "blocked");
+});
+
+test("review distinguishes complete approvals, repeated suggestions and unconfirmed defects", () => {
+  const checks = ["scope_out", "secret_pii", "acceptance_criteria"].map(rule => ({ rule, passed: true }));
+  const clean = { verdict: "approve", summary: "Reviewed", policy_checks: checks, findings: [] };
+  for (const policy_checks of [undefined, [], checks.slice(1), [...checks, checks[0]]]) {
+    assert.throws(() => validateReviewResponse({ ...clean, policy_checks }), /policy check/);
+  }
+  const suggestion = { severity: "minor", message: "Consider renaming" };
+  assert.equal(validateReviewResponse({ ...clean, findings: [suggestion, suggestion] }).findings.length, 1);
+  const change = { ...clean, verdict: "request_changes" };
+  assert.throws(() => validateReviewResponse({ ...change, findings: [suggestion] }), /blocking/);
+  const bug = { severity: "blocking", file: "checkout.mjs", message: "Blank input", expected: "reject", actual: "accept" };
+  assert.throws(() => validateReviewResponse({ ...clean, findings: [bug] }), /blocking/);
+  assert.equal(validateReviewResponse({ ...change, findings: [bug] }).findings[0].needsConfirmation, true);
+  const linked = { ...change, findings: [{ ...bug, evidence_id: "EVID-0001" }] };
+  const receipt = { id: "EVID-0001", inputs: [{ path: bug.file }] };
+  assert.equal(validateReviewResponse(linked).findings[0].needsConfirmation, true);
+  assert.equal(validateReviewResponse(linked, [receipt]).findings[0].evidence_id, receipt.id);
+  assert.equal(validateReviewResponse(linked, [{ ...receipt, inputs: [] }]).findings[0].needsConfirmation, true);
 });

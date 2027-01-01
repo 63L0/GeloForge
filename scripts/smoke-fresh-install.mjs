@@ -122,6 +122,9 @@ try {
   assert.match(cp.checkpointId, /^CHKPT-\d{4}$/);
   const checkpoints = cliJson(["checkpoint", "list", "--project", newProject]);
   assert.ok(checkpoints.checkpoints.some((x) => x.id === cp.checkpointId));
+  assert.ok(!checkpoints.checkpoints.find(x => x.id === cp.checkpointId).active_tasks.includes(task.id));
+  assert.equal(verification.completion.stateRevision, cp.stateRevision);
+  assert.equal(cliJson(["task", "show", task.id], newProject).record.status, "completed");
 
   assert.equal(cliJson(["autonomous", "status"], newProject).mode, "off");
   const local = cliJson(["checkpoint", "create", "--local", "--resume", "Check staged results."], newProject);

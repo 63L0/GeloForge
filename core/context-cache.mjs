@@ -65,6 +65,7 @@ function fingerprint(options) {
   hashTree(harnessDir, "schemas");
   hashFile(root, "brain/manifest.yaml");
   hashFile(root, "brain/profile.md");
+  hashFile(root, "brain/workflows/bugfix.md");
   hashTree(root, "brain/lessons");
   for (const [key, file] of Object.entries(projectPaths)) {
     if (key.endsWith("_dir")) hashTree(root, file);

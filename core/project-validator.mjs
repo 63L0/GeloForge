@@ -509,7 +509,13 @@ export function validateProject(rawProjectDir, options = {}) {
       }
       const targetNoHash = rawTarget.split("#")[0];
       if (!targetNoHash) continue;
-      const resolved = path.resolve(path.dirname(mdFile), targetNoHash);
+      let targetPath = targetNoHash;
+      try {
+        targetPath = decodeURIComponent(targetNoHash);
+      } catch {
+        // A literal percent sign is valid in a local filename.
+      }
+      const resolved = path.resolve(path.dirname(mdFile), targetPath);
       const relToRoot = path.relative(projectBaseResolved, resolved);
       if (relToRoot.startsWith("..") || path.isAbsolute(relToRoot)) {
         errors.push(`${relMd}: markdown link escapes project root "${rawTarget}"`);

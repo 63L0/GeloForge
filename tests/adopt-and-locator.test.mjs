@@ -53,6 +53,24 @@ function initRepoWithBaseline(dir, files) {
   });
 }
 
+test("adopt resolves percent-encoded Markdown paths and checks decoded boundaries", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gf-encoded-links-"));
+  try {
+    const name = "术语 表.md";
+    const readme = path.join(dir, "README.md");
+    fs.writeFileSync(path.join(dir, name), "# Glossary\n");
+    fs.writeFileSync(readme, `[terms](./${encodeURIComponent(name)}#intro)\n`);
+    adoptProject({ dest: dir, withAgentGuides: true });
+    assert.equal(validateProject(dir).valid, true);
+    fs.writeFileSync(readme, "[escape](%2e%2e/outside.md)\n[missing](missing%20file.md)\n");
+    const { errors } = validateProject(dir);
+    assert.match(errors.join("\n"), /markdown link escapes project root/);
+    assert.match(errors.join("\n"), /broken relative markdown link "missing%20file.md"/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("adoptProject safely onboards dirty & clean existing Git repos without altering pre-existing files", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gf-adopt-git-"));
   try {

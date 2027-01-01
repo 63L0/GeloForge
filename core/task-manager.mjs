@@ -20,6 +20,7 @@ import { validateAgainstSchema } from "./json-schema-lite.mjs";
 import { loadProjectManifestAndState, scanAndAllocateRecordId } from "./project-locator.mjs";
 import { runMultiFileTransaction, sleepSyncMs, withProjectLock } from "./project-lock.mjs";
 import { validateCreatedAt } from "./template-utils.mjs";
+import { fileFreshness } from "./file-freshness.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -112,6 +113,9 @@ export function createTask(options = {}) {
   const scopeOut = normalizeTextList(options.scopeOut, "--scope-out");
   const expectedOutputs = normalizeTextList(options.expectedOutputs, "--expected-output");
   const criteriaInput = normalizeTextList(options.acceptanceCriteria, "--criteria");
+  if (options.requireCriteria && (!criteriaInput.length || new Set(criteriaInput).size !== criteriaInput.length || status === "completed")) {
+    throw new Error("Start an open task with distinct --criteria entries for required coverage.");
+  }
   const acceptanceCriteria =
     criteriaInput.length > 0
       ? criteriaInput
@@ -178,6 +182,7 @@ export function createTask(options = {}) {
     required_inputs: requiredInputs,
     expected_outputs: expectedOutputs,
     acceptance_criteria: acceptanceCriteria,
+    ...(options.requireCriteria ? { require_criteria: true } : {}),
     dependencies,
     approval_required: false,
     approval_ref: null,
@@ -371,7 +376,7 @@ export function listTaskLeases({
   };
 }
 
-function indexEvidenceById(projectDir, projectPaths, schemasDir) {
+export function indexEvidenceById(projectDir, projectPaths, schemasDir) {
   const evidDirRel = String(projectPaths.evidence_dir || "evidence").replace(/\\/g, "/");
   const evidDirAbs = assertSafeWithinRoot(projectDir, evidDirRel);
   const byId = new Map();
@@ -412,6 +417,12 @@ function indexEvidenceById(projectDir, projectPaths, schemasDir) {
         isVerified,
         reason,
         taskId: data.task_id,
+        covered: schemaRes.valid ? data.covered_criteria || [] : [],
+        command: checks.length === 1 ? checks[0]?.command : null,
+        failureSummary: checks[0]?.result === "failed" ? String(checks[0].summary).slice(0, 500) : null,
+        failedCommand: checks.length === 1 && checks[0]?.result === "failed" &&
+          Number.isInteger(checks[0].exit_code) && checks[0].exit_code !== 0,
+        inputs: (data.artifacts || []).filter(a => a?.description === "Verified command input"),
         createdAtMs: Date.parse(data.created_at),
         isFailedDraft: schemaRes.valid && data.is_example !== true && data.status === "draft" && failedOrBlocked > 0,
       });
@@ -436,6 +447,37 @@ function isLaterEvidence(left, right) {
     || (left.createdAtMs === right.createdAtMs && left.id > right.id);
 }
 
+// Bind coverage to the exact criterion text so edits cannot silently reassign a past pass.
+export function criterionCoverage({ projectDir, projectPaths, schemasDir }, task,
+  index = indexEvidenceById(projectDir, projectPaths, schemasDir)) {
+  const latest = new Map();
+  const failures = new Map();
+  for (const id of task.evidence_refs) {
+    const entry = index.get(id);
+    if (entry?.taskId !== task.id || !(entry.isVerified || entry.isFailedDraft)) continue;
+    for (const text of entry.covered) {
+      if (!latest.has(text) || isLaterEvidence(entry, latest.get(text))) latest.set(text, entry);
+      if (entry.isFailedDraft && entry.failedCommand && (!failures.has(text) || isLaterEvidence(entry, failures.get(text)))) {
+        failures.set(text, entry);
+      }
+    }
+  }
+  const stale = new Set();
+  for (const entry of new Set(latest.values())) {
+    if (entry.inputs.some(input => fileFreshness(projectDir, input) !== "unchanged")) stale.add(entry.id);
+  }
+  return task.acceptance_criteria.map((text, i) => {
+    const entry = latest.get(text);
+    const status = !entry ? "pending" : !entry.isVerified ? "failed" : stale.has(entry.id) ? "stale" : "covered";
+    // A matching failure is a lead for review, never proof of why the command failed.
+    const prior = failures.get(text);
+    const match = status === "covered" && prior && entry.command && prior.command === entry.command &&
+      isLaterEvidence(entry, prior) && entry.inputs.some(a => a.sha256 &&
+        prior.inputs.some(b => b.path === a.path && b.sha256 === a.sha256));
+    return { number: i + 1, text, status, evidence: entry?.id ?? null, ...(match ? { priorFailure: prior.id } : {}) };
+  });
+}
+
 export function verifyTaskEvidenceRefs({
   projectDir,
   projectPaths,
@@ -443,8 +485,7 @@ export function verifyTaskEvidenceRefs({
   evidenceRefs = [],
   strictExplicit = false,
   taskId = null,
-}) {
-  const byId = indexEvidenceById(projectDir, projectPaths, schemasDir);
+}, byId = indexEvidenceById(projectDir, projectPaths, schemasDir)) {
   const verifiedIds = [];
   const unverifiedIds = [];
   const reasons = [];
@@ -622,7 +663,7 @@ export function releaseTaskLease({
   return withProjectLock(projectDir, run, { lockTimeoutMs, staleLockMs });
 }
 
-function prepareTaskUpdatePlan({
+export function prepareTaskUpdatePlan({
   loaded,
   taskInfo,
   harnessDir,
@@ -697,6 +738,7 @@ function prepareTaskUpdatePlan({
 
   // Validate explicit evidence refs strictly, then compute overall task evidence truth
   const explicitEvIds = normalizeTextList(evidenceRefs, "--evidence").map((s) => s.toUpperCase());
+  const index = indexEvidenceById(projectDir, projectPaths, schemasDir);
   if (explicitEvIds.length > 0) {
     verifyTaskEvidenceRefs({
       projectDir,
@@ -704,7 +746,7 @@ function prepareTaskUpdatePlan({
       schemasDir,
       evidenceRefs: explicitEvIds,
       strictExplicit: true,
-    });
+    }, index);
   }
 
   const mergedEvidenceRefs = Array.from(
@@ -717,12 +759,19 @@ function prepareTaskUpdatePlan({
     schemasDir,
     evidenceRefs: mergedEvidenceRefs,
     taskId: taskInfo.id,
-  });
+  }, index);
   const verified = evidEval.verifiedIds.length > 0 && evidEval.unverifiedIds.length === 0;
   const verificationStatus = verified ? "verified" : "unverified";
 
   if (nextStatus === "completed") {
-    if (requireEvidence && !verified) {
+    if (taskInfo.record.require_criteria) {
+      const coverage = criterionCoverage(loaded, { ...taskInfo.record, evidence_refs: mergedEvidenceRefs }, index);
+      const missing = coverage.filter(c => c.status !== "covered");
+      if (missing.length) {
+        throw new Error(`Criteria covered: ${coverage.length - missing.length}/${coverage.length}. Still open: ${missing.map(c => "#" + c.number + " " + c.status).join(", ")}. Use --covers <number> for each criterion tested.`);
+      }
+    }
+    if ((requireEvidence || taskInfo.record.require_criteria) && !verified) {
       throw new Error(
         `Refusing to mark ${taskInfo.id} completed with --require-evidence: task lacks verified EVID-* evidence (${evidEval.reasons.join("; ") || "0 linked evidence records"}). Run "geloforge evidence capture --task ${taskInfo.id} -- <test-command>" first.`
       );
@@ -810,6 +859,7 @@ function prepareTaskUpdatePlan({
 
   return {
     steps,
+    updatedState,
     warnings,
     result: {
       id: taskInfo.id,

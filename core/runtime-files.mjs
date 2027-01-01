@@ -1,8 +1,17 @@
 import fs from "node:fs";
+import path from "node:path";
 import { createHash } from "node:crypto";
 import { assertSafeWithinRoot, atomicWriteFile } from "./path-safety.mjs";
 
-export function readRegularFile(file, maxBytes = 256 * 1024) {
+export const DEFAULT_READ_LIMIT = 256 * 1024;
+
+export function readRegularFile(file, maxBytes = DEFAULT_READ_LIMIT) {
+  function checkSize(info) {
+    if (!info.isFile()) throw new Error("Expected a regular file.");
+    if (info.size > maxBytes) {
+      throw new Error(`${path.basename(file)} is ${info.size} bytes. The limit is ${maxBytes} bytes.`);
+    }
+  }
   let stat;
   try {
     stat = fs.lstatSync(file);
@@ -10,11 +19,11 @@ export function readRegularFile(file, maxBytes = 256 * 1024) {
     if (err.code === "ENOENT") return null;
     throw err;
   }
-  if (!stat.isFile() || stat.size > maxBytes) throw new Error("Expected a regular file within the size limit.");
+  checkSize(stat);
   const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
   try {
     const opened = fs.fstatSync(fd);
-    if (!opened.isFile() || opened.size > maxBytes) throw new Error("Expected a regular file within the size limit.");
+    checkSize(opened);
     const bytes = Buffer.alloc(opened.size + 1);
     const count = fs.readSync(fd, bytes, 0, bytes.length, 0);
     if (count !== opened.size) throw new Error("File changed while being read. Retry with a stable copy.");

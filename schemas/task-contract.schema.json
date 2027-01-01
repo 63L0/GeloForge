@@ -72,6 +72,7 @@
       "type": "array",
       "items": { "type": "string", "minLength": 1 }
     },
+    "require_criteria": { "type": "boolean" },
     "acceptance_criteria": {
       "type": "array",
       "minItems": 1,

@@ -39,6 +39,7 @@
       "type": "array",
       "items": { "type": "string", "pattern": "^TASK-\\d{4}$" }
     },
+    "completed_task_id": { "type": "string", "pattern": "^TASK-\\d{4}$" },
     "state_file_path": { "type": "string", "minLength": 1 },
     "state_revision": { "type": "integer", "minimum": 0 },
     "resume_instructions": { "type": "string", "minLength": 1 },

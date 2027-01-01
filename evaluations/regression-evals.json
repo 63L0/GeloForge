@@ -79,13 +79,13 @@
     {
       "id": "eval-005-coding-loop-policy-fail-closed",
       "category": "coding_loop",
-      "title": "Coding loop rejects reviewer approve with failed policy check and completes cleanly after fix round",
+      "title": "Coding loop rejects contradictory approval and retries the reviewer without editing code",
       "input": {
         "maxFixRounds": 1,
-        "policyRule": "Respect scope_out",
+        "policyRule": "scope_out",
         "expectedOutcome": "completed",
-        "expectedRoundsUsed": 1,
-        "expectedAttempts": 2
+        "expectedRoundsUsed": 0,
+        "expectedAttempts": 1
       }
     },
     {

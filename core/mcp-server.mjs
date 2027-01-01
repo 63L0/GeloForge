@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveProjectDir } from "./project-locator.mjs";
 import { getProjectStatus, getProjectRecommendations } from "./project-status.mjs";
-import { compileContext } from "./context-compiler.mjs";
+import { compileContext, QUICK_OMISSION_LIMIT } from "./context-compiler.mjs";
 import {
   claimTaskLease,
   completeTask,
@@ -112,6 +112,10 @@ export const MCP_TOOLS = [
         pinnedSkills: { type: "array", items: { type: "string" } },
         fromDiff: { type: "boolean" },
         includeCompleted: { type: "boolean" },
+        includeAllOmissions: {
+          type: "boolean",
+          description: `Return the full omitted_candidates list. Quick requests otherwise show up to ${QUICK_OMISSION_LIMIT} entries and the total in stats.omittedCount.`,
+        },
         excludeUnverified: { type: "boolean" },
       },
     },
@@ -608,7 +612,7 @@ function executeToolCall(name, args, ctx) {
     }
     case "geloforge_context": {
       const projectDir = resolveTargetProject(args, ctx);
-      return compileContext({
+      const packet = compileContext({
         projectDir,
         harnessDir: ctx.harnessDir,
         taskId: args?.task,
@@ -622,6 +626,16 @@ function executeToolCall(name, args, ctx) {
         includeCompleted: Boolean(args?.includeCompleted),
         excludeUnverified: Boolean(args?.excludeUnverified),
       });
+      // Preserve the requested quick response even if mandatory context raised the effective profile.
+      const { manifest, stats } = packet;
+      if (manifest.profile !== "quick" || args.includeAllOmissions || stats.omittedCount <= QUICK_OMISSION_LIMIT) {
+        return packet;
+      }
+      return {
+        ...packet,
+        manifest: { ...manifest, omitted_candidates: manifest.omitted_candidates.slice(0, QUICK_OMISSION_LIMIT) },
+        stats: { ...stats, omittedCandidatesTruncated: true },
+      };
     }
     case "geloforge_task":
       return invokeTaskTool(args, ctx);

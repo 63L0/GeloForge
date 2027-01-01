@@ -7,6 +7,7 @@
 
 import fs from "node:fs";
 import { readRegularFile } from "./runtime-files.mjs";
+import { MAX_TRACKED_BYTES } from "./file-freshness.mjs";
 import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
@@ -122,12 +123,23 @@ export function captureEvidence(options = {}) {
     return { ...loaded, targetTask, id, title, relPath, filePath };
   };
   const initial = dryRun ? prepareTarget() : withProjectLock(options.projectDir, prepareTarget);
+  const criteria = initial.targetTask.record.acceptance_criteria;
+  if (options.covers?.length && !initial.targetTask.record.require_criteria) {
+    throw new Error("This task uses legacy verification. Use start --criteria or task new --require-criteria for numbered coverage.");
+  }
+  const covered = [...new Set((options.covers || []).map(number => {
+    if (!/^[1-9]\d*$/.test(number) || Number(number) > criteria.length) {
+      throw new Error(`Invalid --covers number. Choose a criterion from 1 to ${criteria.length}.`);
+    }
+    return criteria[Number(number) - 1];
+  }))];
+  const coverage = covered.length ? { covered_criteria: covered } : {};
   const { projectDir } = initial;
   const readArtifacts = () => (options.artifactPaths || []).map((relativePath) => {
     if (path.isAbsolute(relativePath) || isForbiddenSecretPath(relativePath) || hasSecretContent(relativePath)) {
       throw new Error("Use a safe, project-relative evidence artifact path.");
     }
-    const bytes = readRegularFile(assertSafeWithinRoot(projectDir, relativePath));
+    const bytes = readRegularFile(assertSafeWithinRoot(projectDir, relativePath), MAX_TRACKED_BYTES);
     if (!bytes || hasSecretContent(bytes.toString("utf8"))) throw new Error("Evidence artifact is missing or unsafe.");
     return {
       path: relativePath, description: "Verified command input",
@@ -144,6 +156,7 @@ export function captureEvidence(options = {}) {
   if (dryRun) {
     const { id, title, relPath, filePath } = initial;
     const previewRecord = {
+      ...coverage,
       schema_version: "1.1",
       id,
       title,
@@ -245,10 +258,14 @@ export function captureEvidence(options = {}) {
   // Run the command outside the project lock, then allocate and link against current state.
   return withProjectLock(projectDir, () => {
     const { schemasDir, state, stateSchema, stateFilePath, targetTask, id, title, relPath, filePath } = prepareTarget();
+    if (covered.length && JSON.stringify(criteria) !== JSON.stringify(targetTask.record.acceptance_criteria)) {
+      throw new Error("Acceptance criteria changed during verification. Review them before retrying.");
+    }
     if (artifacts.length && JSON.stringify(artifacts) !== JSON.stringify(readArtifacts())) {
       throw new Error("Evidence artifact changed during verification. Retry with a stable copy.");
     }
     const record = {
+      ...coverage,
       schema_version: "1.1",
       id,
       title,
