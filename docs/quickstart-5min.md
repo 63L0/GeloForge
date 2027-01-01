@@ -11,7 +11,17 @@ Adopt an existing repository, create a scoped task, and hand it off with command
 
 The examples use `npx` to run the published package directly from npm.
 
-> **Want to see it first without touching any repo?** Run `npx geloforge demo` to execute a disposable checkout handoff in a temporary directory — no account or API key required.
+### Try a handoff before adopting
+
+The demo is available in the [v0.11.0 source release](https://github.com/63L0/GeloForge/releases/tag/v0.11.0). From a directory without an existing GeloForge folder, run the following commands.
+
+```sh
+git clone --depth 1 --branch v0.11.0 https://github.com/63L0/GeloForge.git
+cd GeloForge
+node scripts/geloforge.mjs demo
+```
+
+The demo uses a temporary checkout example and needs no account or API key. Switch back to your own project before continuing.
 
 ---
 
