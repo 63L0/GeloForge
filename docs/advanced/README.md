@@ -1,6 +1,6 @@
 # GeloForge Advanced Guide & Full Command Reference
 
-This guide covers GeloForge's full feature set beyond the core proof-backed handoff workflow (`adopt` → `verify` → `handoff` → `resume` → `report` + `mcp lock`): context compilation, codebase symbol mapping, long-session compaction, cooperative leases, Git worktrees, portable agent skills with Ed25519 signing, bounded coding loops, autonomous n8n staging audits, canonical proposals, ambient hooks, the Second Brain trust model (`L1–L4` / `A0–A6`), and the complete 23-command CLI reference.
+This guide covers GeloForge's full feature set beyond the core proof-backed handoff workflow (`adopt` → `verify` → `handoff` → `resume` → `report` + `mcp lock`): context compilation, codebase symbol mapping, long-session compaction, cooperative leases, Git worktrees, portable agent skills with Ed25519 signing, bounded coding loops, autonomous n8n staging audits, canonical proposals, ambient hooks, the Second Brain trust model (`L1–L4` / `A0–A6`), and the complete CLI reference.
 
 For the concise overview, see the [main README](../../README.md).
 
@@ -252,6 +252,9 @@ Run `npx geloforge --help` or `npx geloforge <command> --help` anytime. Every co
 | `demo` | *(no flags required)* | Run a disposable checkout handoff without an API key |
 | `init` | `--name "<Name>" [--profile web\|desktop\|mobile\|automation\|ai-system] [--dest <dir>] [--git] [--dry-run]` | Scaffold a brand-new project with a Second Brain and optional domain profile |
 | `adopt` | `[--dest <dir>] [--profile <name>] [--with-agent-guides] [--dry-run]` | Preview exact files (`--dry-run`) or add Second Brain to an existing repository without touching app files |
+| `start` | `"<goal>" [--criteria "<behavior>"]... [--project <dir>] [--dry-run] [--json]` | Create one active task and optionally require explicit behavior criteria |
+| `finish` | `--file <path>... [--covers <number>] [--task TASK-NNNN] -- <command> [args...]` | Alias for `verify`: run a check, record evidence, and complete the task when required criteria are covered |
+| `remember` | `"<correction>" [--task TASK-NNNN] [--project <dir>] [--save]` | Preview a correction lesson, or save it to the lessons directory with `--save` |
 | `status` | `[--project <dir>] [--json]` | Inspect validation health, operational state, active tasks, leases, inbox, and Git state |
 | `doctor` | `[--include-drafts] [--skip-mcp-check] [--timeout-ms <ms>] [--json]` | Run all 9 health checks (`pass`/`warn`/`fail`) with exact fix commands (never executes untrusted stdio MCP servers) |
 | `recommend` | `[--project <dir>] [--json]` | Show ranked Human-in-the-Loop Co-Pilot next actions and pending approvals inbox |
