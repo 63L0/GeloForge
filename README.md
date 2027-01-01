@@ -148,7 +148,7 @@ Every command supports `--project <dir>` (auto-detected up to your Git root) and
 | `geloforge doctor \| status` | Run 9 deterministic health checks and inspect active tasks, leases, and Git state |
 | `geloforge skills suggest` | Recommend and quarantine portable `SKILL.md` templates (`proposals/skills/`) |
 
-Need bounded coding loops (`loop`), autonomous n8n staging audits (`autonomous`), Ed25519 cryptographic signing, `L1–L4` memory layers, `A0–A6` authority tiers, Git worktrees, or the full 23-command reference? See the **[Advanced Guide & Full Command Reference](./docs/advanced/README.md)**.
+Need bounded coding loops (`loop`), autonomous n8n staging audits (`autonomous`), Ed25519 cryptographic signing, `L1–L4` memory layers, `A0–A6` authority tiers, Git worktrees, or the full CLI reference? See the **[Advanced Guide & Full Command Reference](./docs/advanced/README.md)**.
 
 ## How it fits your project
 
@@ -166,7 +166,7 @@ Everything GeloForge adds lives in plain, Git-trackable folders — never modify
 
 - [5-minute quickstart](./docs/quickstart-5min.md) — hands-on CLI walkthrough
 - [Beginner AI prompts](./docs/beginner-prompts.md) — copy-paste prompts for your coding agent
-- [Advanced features & full CLI reference](./docs/advanced/README.md) — `autonomous`, `loop`, Ed25519 signing, `L1–L4` / `A0–A6`, worktrees, and all 23 commands
+- [Advanced features & full CLI reference](./docs/advanced/README.md) — `autonomous`, `loop`, Ed25519 signing, `L1–L4` / `A0–A6`, worktrees, and the complete command list
 - [CLI and MCP guide](./docs/advanced-usage.md) — detailed flags and operational workflows
 - [Portable Agent Skills](./docs/portable-skills.md) — progressive disclosure, static linting, starter templates, and Ed25519 promotion
 - [Creating a new project](./docs/new-projects.md) — greenfield setup and domain profiles
