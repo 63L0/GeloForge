@@ -321,8 +321,8 @@ async function runCodingLoopEval(spec) {
       '  const cntFile = new URL("./rev.txt", import.meta.url);',
       '  const n = (fs.existsSync(cntFile) ? Number(fs.readFileSync(cntFile, "utf8")) : 0) + 1;',
       '  fs.writeFileSync(cntFile, String(n));',
-      `  const payload = n === 1 ? { verdict: "approve", summary: "Bad policy", policy_checks: [{ rule: ${JSON.stringify(spec.input.policyRule)}, passed: false }], findings: [] }`,
-      `    : { verdict: "approve", summary: "Clean", policy_checks: [{ rule: ${JSON.stringify(spec.input.policyRule)}, passed: true }], findings: [] };`,
+      `  const checks = ["scope_out", "secret_pii", "acceptance_criteria"].map(rule => ({rule, passed: n > 1 || rule !== ${JSON.stringify(spec.input.policyRule)}}));`,
+      '  const payload = { verdict: "approve", summary: "Review", policy_checks: checks, findings: [] };',
       '  console.log(JSON.stringify({ response: JSON.stringify(payload) }));',
       '}',
     ].join("\n"));
@@ -347,6 +347,7 @@ async function runCodingLoopEval(spec) {
     assert.equal(res.status, spec.input.expectedOutcome);
     assert.equal(res.roundsUsed, spec.input.expectedRoundsUsed);
     assert.equal(res.implementAttempts, spec.input.expectedAttempts);
+    assert.equal(fs.readFileSync(path.join(root, "rev.txt"), "utf8"), "2");
     assert.match(res.evidenceId, /^EVID-/);
     assert.match(res.checkpointId, /^CHKPT-/);
     return { status: res.status, roundsUsed: res.roundsUsed, implementAttempts: res.implementAttempts };

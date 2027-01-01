@@ -46,6 +46,10 @@
         "runtime": { "type": "string", "minLength": 1 }
       }
     },
+    "covered_criteria": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
     "checks": {
       "type": "array",
       "items": {

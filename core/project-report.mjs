@@ -20,7 +20,7 @@ import {
 } from "./path-safety.mjs";
 import { loadProjectManifestAndState } from "./project-locator.mjs";
 import { getProjectStatus } from "./project-status.mjs";
-import { getTask, listTasks } from "./task-manager.mjs";
+import { criterionCoverage, getTask, indexEvidenceById, listTasks } from "./task-manager.mjs";
 import { parseYaml } from "./yaml-subset.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -99,18 +99,23 @@ export async function generateProjectReport(options = {}) {
     });
   }
 
-  const { projectDir, manifest, state, projectPaths } = loadProjectManifestAndState(options.projectDir, harnessDir);
+  const loaded = loadProjectManifestAndState(options.projectDir, harnessDir);
+  const { projectDir, manifest, state, projectPaths } = loaded;
   const status = getProjectStatus(projectDir, { harnessDir });
   const listedTasks = listTasks({ projectDir, harnessDir }).tasks || [];
+  let evidenceIndex;
   const hydratedTasks = listedTasks.map((item) => {
     try {
       const full = getTask({ projectDir, taskId: item.id, harnessDir });
+      if (full.record.require_criteria) evidenceIndex ??= indexEvidenceById(projectDir, projectPaths, loaded.schemasDir);
+      const coverage = full.record.require_criteria ? criterionCoverage(loaded, full.record, evidenceIndex) : null;
       return {
         id: item.id,
         title: full.record.title || item.title,
         status: full.record.status || item.status,
         priority: full.record.priority || item.priority,
-        verificationStatus: full.record.verification_status || "unverified",
+        verificationStatus: coverage ? `${coverage.filter(c => c.status === "covered").length}/${coverage.length} linked to passing checks` : full.record.verification_status || "unverified",
+        ...(coverage ? { coverage } : {}),
         evidenceRefs: Array.isArray(full.record.evidence_refs) ? [...full.record.evidence_refs] : [],
         activeInState: item.activeInState,
         relPath: item.relPath,
@@ -168,8 +173,20 @@ export async function generateProjectReport(options = {}) {
       }`
     : "no-git";
   const activeTaskIds = Array.isArray(state?.active_tasks) ? state.active_tasks : [];
+  const criteria = { total: 0, covered: 0, stale: 0, failed: 0, pending: 0 };
+  for (const task of tasks) {
+    for (const criterion of task.coverage || []) {
+      criteria.total++;
+      criteria[criterion.status]++;
+    }
+  }
+  const gaps = ["stale", "failed", "pending"].filter(key => criteria[key]).map(key => `${criteria[key]} ${key}`);
+  const criteriaText = criteria.total
+    ? `${criteria.covered}/${criteria.total} linked to passing checks${gaps.length ? " (" + gaps.join(", ") + ")" : ""}`
+    : "No required criteria";
 
   const summary = {
+    criteria,
     valid: status.valid,
     healthy: doctor.healthy,
     git: gitSummary,
@@ -187,7 +204,8 @@ export async function generateProjectReport(options = {}) {
     "",
     "| Metric | Value |",
     "| --- | --- |",
-    `| Project Status | ${status.valid ? "PASS" : "FAIL"} (compat=${escapeCell(status.compatibilityStatus, "unknown")}) |`,
+    `| Required criteria | ${criteriaText} |`,
+    `| Project structure | ${status.valid ? "PASS" : "FAIL"} (compat=${escapeCell(status.compatibilityStatus, "unknown")}) |`,
     `| Branch @ Commit | \`${escapeCell(gitSummary)}\` |`,
     `| Doctor Health | ${doctor.healthy ? "HEALTHY" : "ISSUES FOUND"} (pass=${doctor.counts.pass}, warn=${doctor.counts.warn}, fail=${doctor.counts.fail}) |`,
     `| Active Tasks | ${activeTaskIds.length > 0 ? activeTaskIds.join(", ") : "(none)"} |`,
@@ -211,6 +229,15 @@ export async function generateProjectReport(options = {}) {
     lines.push("");
   }
 
+  for (const task of tasks.filter(t => t.coverage)) {
+    lines.push(`### ${task.id} criterion coverage`, "");
+    lines.push("Criterion links are caller-declared. Confirm the assertions exercise each behavior and any earlier failure had the expected cause.", "");
+    for (const c of task.coverage) {
+      const prior = c.priorFailure ? ` · same displayed command previously failed (${c.priorFailure})` : "";
+      lines.push(`- #${c.number} ${escapeCell(redactSecretContent(c.text))} — ${c.status}${c.evidence ? " (" + c.evidence + ")" : ""}${prior}`);
+    }
+    lines.push("");
+  }
   lines.push("## Verified & Draft Evidence Receipts", "");
   if (evidence.length === 0) {
     lines.push("_No evidence manifests recorded yet._", "");

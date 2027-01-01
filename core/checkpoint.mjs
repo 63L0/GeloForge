@@ -22,7 +22,8 @@ import { compileContext } from "./context-compiler.mjs";
 import { getGitStatusScoped } from "./git-utils.mjs";
 import { loadProjectManifestAndState, scanAndAllocateRecordId } from "./project-locator.mjs";
 import { runMultiFileTransaction, withProjectLock } from "./project-lock.mjs";
-import { listTaskLeases, verifyTaskEvidenceRefs } from "./task-manager.mjs";
+import { getTask, listTaskLeases, prepareTaskUpdatePlan, verifyTaskEvidenceRefs } from "./task-manager.mjs";
+import { fileFreshness } from "./file-freshness.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -107,9 +108,44 @@ export function createCheckpoint(options = {}) {
     throw new Error("Missing required project directory (--project <dir>).");
   }
 
-  const execute = () => {
-    const { projectDir, schemasDir, compatConfig, manifest, state, stateSchema, projectPaths } =
-      loadProjectManifestAndState(options.projectDir, harnessDir);
+  const execute = () => writeCheckpoint(options, loadProjectManifestAndState(options.projectDir, harnessDir));
+  if (options.dryRun) return execute();
+  return withProjectLock(options.projectDir, execute, {
+    lockTimeoutMs: options.lockTimeoutMs,
+    staleLockMs: options.staleLockMs,
+  });
+}
+
+// Evidence is durable before this point. Commit the task, lease release, final state
+// and checkpoint together so failed completion cannot leave a success snapshot.
+export function completeWithCheckpoint({ projectDir, harnessDir = DEFAULT_HARNESS_DIR, taskId, evidence, tool, sessionId, _faultHook }) {
+  return withProjectLock(projectDir, () => {
+    const loaded = loadProjectManifestAndState(projectDir, harnessDir);
+    const taskInfo = getTask({ projectDir, harnessDir, taskId });
+    if (["completed", "cancelled", "superseded"].includes(taskInfo.record.status)) {
+      throw new Error(`${taskId} is already ${taskInfo.record.status}.`);
+    }
+    if (!evidence.verified || evidence.taskId !== taskInfo.id || !taskInfo.record.evidence_refs.includes(evidence.id)) {
+      throw new Error("Completion requires a passing receipt linked to this task.");
+    }
+    const plan = prepareTaskUpdatePlan({
+      loaded, taskInfo, harnessDir, status: "completed", requireEvidence: true,
+      evidenceRefs: [evidence.id], tool, sessionId,
+    });
+    if (evidence.record.artifacts.some(a => a.description === "Verified command input" &&
+        fileFreshness(projectDir, a) !== "unchanged")) {
+      throw new Error("Checked inputs changed after verification. Review and rerun the check.");
+    }
+    const checkpoint = writeCheckpoint({
+      evidenceRef: evidence.id, summary: `Completed ${taskInfo.id} with ${evidence.id}.`, _faultHook,
+    }, loaded, plan);
+    return { checkpoint, completion: { dryRun: false, ...plan.result } };
+  });
+}
+
+function writeCheckpoint(options, loaded, plan = null) {
+  const { projectDir, schemasDir, compatConfig, manifest, stateSchema, projectPaths } = loaded;
+  const state = plan?.updatedState ?? loaded.state;
 
   if (!state) {
     throw new Error(`Missing or invalid ${projectPaths.state} in ${projectDir}`);
@@ -155,6 +191,7 @@ export function createCheckpoint(options = {}) {
   let activeLeases = [];
   try {
     activeLeases = listTaskLeases({ projectDir, nowIso: createdAt, harnessDir }).activeLeases || [];
+    if (plan) activeLeases = activeLeases.filter(l => l.task_id !== plan.result.id);
   } catch (err) {
     warnings.push(`Could not inspect task leases: ${err.message}`);
   }
@@ -199,7 +236,7 @@ export function createCheckpoint(options = {}) {
     throw new Error(`Checkpoint file already exists: ${relPath}`);
   }
 
-  const nextStateRevision = (state.state_revision ?? 0) + (options.local ? 0 : 1);
+  const nextStateRevision = (loaded.state.state_revision ?? 0) + (options.local ? 0 : 1);
   const stateRelPath = String(projectPaths.state || "brain/state/current.yaml").replace(/\\/g, "/");
 
   const checkpointSchema = loadCheckpointSchema(schemasDir);
@@ -220,6 +257,7 @@ export function createCheckpoint(options = {}) {
       : "unavailable",
     working_tree_clean: gitStatus.available ? !gitStatus.dirty : true,
     active_tasks: activeTasks,
+    ...(plan ? { completed_task_id: plan.result.id } : {}),
     state_file_path: stateRelPath,
     state_revision: nextStateRevision,
     resume_instructions: resumeRaw,
@@ -252,13 +290,14 @@ export function createCheckpoint(options = {}) {
     const stateAbs = assertSafeWithinRoot(projectDir, stateRelPath);
     runMultiFileTransaction(
       [
-        { label: "checkpoint", filePath: targetAbs, content: yamlText, allowOverwrite: false },
+        ...(plan?.steps.filter(step => step.label !== "state") ?? []),
         {
           label: "state",
           filePath: stateAbs,
           content: serializeYaml(nextState, { headerComment: "Current operational state of the project." }),
           allowOverwrite: true,
         },
+        { label: "checkpoint", filePath: targetAbs, content: yamlText, allowOverwrite: false },
       ],
       { projectDir, faultHook: options._faultHook }
     );
@@ -279,15 +318,6 @@ export function createCheckpoint(options = {}) {
         ? `geloforge context --task ${activeTasks[0]} --from-diff --map --profile quick`
         : "geloforge recommend",
   };
-  };
-
-  if (options.dryRun) {
-    return execute();
-  }
-  return withProjectLock(options.projectDir, execute, {
-    lockTimeoutMs: options.lockTimeoutMs,
-    staleLockMs: options.staleLockMs,
-  });
 }
 
 function scanCheckpointsInternal({ projectDir, schemasDir, compatConfig, projectPaths, projectId }) {
@@ -393,6 +423,7 @@ export function listCheckpoints(options = {}) {
       git_commit: c.record.git_commit,
       working_tree_clean: c.record.working_tree_clean,
       active_tasks: c.record.active_tasks,
+      ...(c.record.completed_task_id ? { completed_task_id: c.record.completed_task_id } : {}),
       state_revision: c.record.state_revision,
       verification_evidence_ref: c.record.verification_evidence_ref,
       resume_instructions: c.record.resume_instructions,

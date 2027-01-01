@@ -842,6 +842,13 @@ test("Adversarial 11 & 12: malformed schemas, invalid expires_at/decided_at/sign
     const apprPath = path.join(projDir, signed.relPath);
     const origAppr = fs.readFileSync(apprPath, "utf8");
 
+    // Check expiry separately so it cannot mask the other failures as the fixture ages.
+    const promoteFixture = (createdAt = "2026-11-20T01:05:00Z") => promoteSkillProposal({
+      projectDir, harnessDir: HARNESS_DIR, proposalName: "bad-appr-skill",
+      approvalId: signed.approvalId, publicKeyPath: pub, createdAt,
+    });
+    assert.throws(() => promoteFixture("2027-01-01T00:00:01Z"), /approval expired/i);
+
     // 11a. Malformed expires_at even with mathematically valid signature -> MUST fail closed!
     const badExpSig = forgeRawSignature({
       projectId,
@@ -861,33 +868,33 @@ test("Adversarial 11 & 12: malformed schemas, invalid expires_at/decided_at/sign
       "utf8"
     );
     assert.throws(
-      () => promoteSkillProposal({ projectDir, harnessDir: HARNESS_DIR, proposalName: "bad-appr-skill", approvalId: signed.approvalId, publicKeyPath: pub }),
+      promoteFixture,
       /Invalid ISO-8601 timestamp.*expires_at/i
     );
 
     // 11b. decided_at: null with status: "approved" -> MUST fail closed!
     fs.writeFileSync(apprPath, origAppr.replace('decided_at: "2026-11-20T01:00:00Z"', "decided_at: null"), "utf8");
     assert.throws(
-      () => promoteSkillProposal({ projectDir, harnessDir: HARNESS_DIR, proposalName: "bad-appr-skill", approvalId: signed.approvalId, publicKeyPath: pub }),
+      promoteFixture,
       /decided_at/i
     );
 
     // 11c. decided_by mismatch vs approver_id -> MUST fail closed!
     fs.writeFileSync(apprPath, origAppr.replace('decided_by: "owner"', 'decided_by: "impostor"'), "utf8");
     assert.throws(
-      () => promoteSkillProposal({ projectDir, harnessDir: HARNESS_DIR, proposalName: "bad-appr-skill", approvalId: signed.approvalId, publicKeyPath: pub }),
+      promoteFixture,
       /decided_by.*mismatches/i
     );
 
     // 11d. Wrong-length base64 signature & non-base64 garbage
     fs.writeFileSync(apprPath, origAppr.replace(/signature_base64: "[^"]+"/, 'signature_base64: "AAAA=="'), "utf8");
     assert.throws(
-      () => promoteSkillProposal({ projectDir, harnessDir: HARNESS_DIR, proposalName: "bad-appr-skill", approvalId: signed.approvalId, publicKeyPath: pub }),
+      promoteFixture,
       /byte length/i
     );
     fs.writeFileSync(apprPath, origAppr.replace(/signature_base64: "[^"]+"/, 'signature_base64: "***not-base64***"'), "utf8");
     assert.throws(
-      () => promoteSkillProposal({ projectDir, harnessDir: HARNESS_DIR, proposalName: "bad-appr-skill", approvalId: signed.approvalId, publicKeyPath: pub }),
+      promoteFixture,
       /malformed base64/i
     );
 
@@ -895,7 +902,7 @@ test("Adversarial 11 & 12: malformed schemas, invalid expires_at/decided_at/sign
     for (const badStatus of ["rejected", "revoked", "pending", "expired"]) {
       fs.writeFileSync(apprPath, origAppr.replace('status: "approved"', `status: "${badStatus}"`), "utf8");
       assert.throws(
-        () => promoteSkillProposal({ projectDir, harnessDir: HARNESS_DIR, proposalName: "bad-appr-skill", approvalId: signed.approvalId, publicKeyPath: pub }),
+        promoteFixture,
         /expected "approved"/i
       );
     }
@@ -905,20 +912,13 @@ test("Adversarial 11 & 12: malformed schemas, invalid expires_at/decided_at/sign
       "utf8"
     );
     assert.throws(
-      () => promoteSkillProposal({ projectDir, harnessDir: HARNESS_DIR, proposalName: "bad-appr-skill", approvalId: signed.approvalId, publicKeyPath: pub }),
+      promoteFixture,
       /not cryptographic_ed25519/i
     );
 
     // Scenario 12: Forged or duplicate revision-history records fail closed
     fs.writeFileSync(apprPath, origAppr, "utf8");
-    promoteSkillProposal({
-      projectDir,
-      harnessDir: HARNESS_DIR,
-      proposalName: "bad-appr-skill",
-      approvalId: signed.approvalId,
-      publicKeyPath: pub,
-      createdAt: "2026-11-20T01:05:00Z",
-    });
+    promoteFixture();
 
     const decoyDraft = path.join(projDir, "proposals", "skills", "bad-appr-skill");
     fs.mkdirSync(decoyDraft, { recursive: true });

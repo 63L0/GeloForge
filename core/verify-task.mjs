@@ -1,12 +1,11 @@
 import { getProjectRecommendations } from "./project-status.mjs";
-import { createCheckpoint } from "./checkpoint.mjs";
+import { completeWithCheckpoint } from "./checkpoint.mjs";
 import { captureEvidence } from "./evidence-capture.mjs";
 import { redactSecretContent } from "./path-safety.mjs";
 import { loadProjectManifestAndState } from "./project-locator.mjs";
-import { withProjectLock } from "./project-lock.mjs";
-import { completeTask, getTask } from "./task-manager.mjs";
+import { getTask, updateTask } from "./task-manager.mjs";
 
-export function verifyTask({ projectDir, harnessDir, taskId, commandArgv, name, timeoutMs, tool, sessionId, artifactPaths, dryRun }) {
+export function verifyTask({ projectDir, harnessDir, taskId, commandArgv, name, timeoutMs, tool, sessionId, artifactPaths, covers, dryRun }) {
   if (!taskId) {
     const { state } = loadProjectManifestAndState(projectDir, harnessDir);
     const active = state.active_tasks ?? [];
@@ -22,26 +21,19 @@ export function verifyTask({ projectDir, harnessDir, taskId, commandArgv, name, 
     }
   };
   assertOpen(task);
-  completeTask({ ...taskOptions, dryRun: true });
+  // Check lease ownership before execution. Coverage is evaluated after capturing this check.
+  updateTask({ ...taskOptions, dryRun: true });
 
   const evidence = captureEvidence({
-    projectDir, harnessDir, taskId, commandArgv, name, timeoutMs, dryRun, artifactPaths, linkVerifiedOnly: true,
+    projectDir, harnessDir, taskId, commandArgv, name, timeoutMs, dryRun, artifactPaths, covers,
+    linkVerifiedOnly: !task.record.require_criteria,
   });
   const result = { taskId, evidence, checkpoint: null, completion: null };
   if (dryRun) return { ...result, status: "dry_run" };
   if (!evidence.verified) return { ...result, status: "check_failed" };
 
   try {
-    withProjectLock(projectDir, () => {
-      assertOpen(getTask(taskOptions));
-      const completionOptions = { ...taskOptions, requireEvidence: true, evidenceRefs: [evidence.id] };
-      completeTask({ ...completionOptions, dryRun: true });
-      result.checkpoint = createCheckpoint({
-        projectDir, harnessDir, evidenceRef: evidence.id,
-        summary: `Verification command passed for ${taskId} (${evidence.id}).`,
-      });
-      result.completion = completeTask(completionOptions);
-    });
+    Object.assign(result, completeWithCheckpoint({ ...taskOptions, evidence }));
   } catch (err) {
     return { ...result, status: "completion_blocked", error: redactSecretContent(err.message) };
   }

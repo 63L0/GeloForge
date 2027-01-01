@@ -178,6 +178,7 @@ test("geloforge report summarizes verified tasks/evidence/checkpoints/doctor and
     assert.equal(repJson.valid, true);
     assert.equal(repJson.healthy, true);
     assert.equal(repJson.summary.verifiedEvidenceCount, 1);
+    assert.match(repJson.markdown, /Required criteria \| No required criteria/);
     assert.equal(fs.existsSync(reportOut), true);
     assert.match(repJson.markdown, /# GeloForge Verification Report/);
     assert.match(repJson.markdown, /EVID-0001/);

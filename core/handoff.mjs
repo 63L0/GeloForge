@@ -6,6 +6,7 @@
  */
 
 import { fileDigest, fileFreshness } from "./file-freshness.mjs";
+import { DEFAULT_READ_LIMIT } from "./runtime-files.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -493,7 +494,7 @@ export function createHandoff(options = {}) {
         artifactsProduced.push({
           path: relPath,
           purpose: "Auto-detected from Git status",
-          sha256: fileDigest(projectDir, relPath),
+          sha256: fileDigest(projectDir, relPath, DEFAULT_READ_LIMIT),
           status: "draft",
         });
       } catch (err) {
@@ -838,10 +839,14 @@ export function inspectHandoff(options = {}) {
     currentHead,
     changed: Boolean(currentGit.available && recordedHead && currentHead && recordedHead !== currentHead),
   };
+  let fileDrift = false;
   for (const file of record.artifacts_produced || []) {
     if (!file.sha256) continue;
     const state = fileFreshness(projectDir, file);
-    if (state !== "unchanged") warnings.push(`Handoff file ${state}: ${file.path}`);
+    if (state !== "unchanged") {
+      fileDrift = true;
+      warnings.push(`Handoff file ${state}: ${file.path}`);
+    }
   }
   if (gitDrift.changed) {
     warnings.push(`Git HEAD moved since handoff (${recordedHead} -> ${currentHead}).`);
@@ -859,6 +864,7 @@ export function inspectHandoff(options = {}) {
     errors,
     warnings,
     gitDrift,
+    fileDrift,
     markdown: errors.length === 0 ? renderHandoffMarkdown(record, { gitDrift }) : null,
   };
 }

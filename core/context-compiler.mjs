@@ -68,6 +68,7 @@ export const PROFILE_BUDGETS = {
   deep: 16000,
 };
 
+export const QUICK_OMISSION_LIMIT = 5;
 const MAX_DOC_BYTES = 512 * 1024;
 
 function sha256Short(text) {
@@ -709,6 +710,13 @@ export function compileContext(options = {}) {
     { rel: "brain/profile.md", layer: "L1_AUTHORITATIVE", auth: "A2", trust: "authoritative", section: "authoritative", base: 20, reason: "Project domain profile conventions." },
     { rel: projectPaths.brain_index, layer: "L2_OPERATIONAL", auth: "A4", trust: "operational", section: "operational", base: 12, reason: "Second Brain navigation index." },
   ];
+  const intent = [query, targetTask?.data.title, targetTask?.data.objective].filter(Boolean).join(" ");
+  if (/\b(fix|fixing|bug|bugfix|debug|regression|broken|failing|crash|hotfix)\b/i.test(intent)) {
+    coreOptionalSpecs.push({
+      rel: "brain/workflows/bugfix.md", layer: "L2_OPERATIONAL", auth: "A4",
+      trust: "optional-workflow", section: "unverified", base: 45, reason: "Bug fix workflow matched the task or query.",
+    });
+  }
   for (const spec of coreOptionalSpecs) {
     const readRes = safeReadProjectFile(projectDir, spec.rel, warnings);
     if (readRes.status === "ok") {
@@ -897,7 +905,7 @@ export function compileContext(options = {}) {
         mandatory: false,
         trustLabel: "non-authoritative-lesson",
         section: "unverified",
-        basePriority: 8,
+        basePriority: relLesson.startsWith("brain/lessons/correction-") ? 40 : 8,
         isCoreOrientation: false,
         isDirectRef: directRefPaths.has(relLesson),
         title: relLesson,
@@ -1356,12 +1364,12 @@ function assembleMarkdown({
   traceLines.push("", `### Omitted Candidates (${omittedCandidates.length})`);
   if (omittedCandidates.length === 0) {
     traceLines.push("- (none)");
-  } else if (profile === "quick" && omittedCandidates.length > 5) {
-    for (const om of omittedCandidates.slice(0, 5)) {
+  } else if (profile === "quick" && omittedCandidates.length > QUICK_OMISSION_LIMIT) {
+    for (const om of omittedCandidates.slice(0, QUICK_OMISSION_LIMIT)) {
       traceLines.push(`- \`${om.path}\` — ${om.reason}`);
     }
     traceLines.push(
-      `- ... and ${omittedCandidates.length - 5} more omitted candidates (run \`--json\` for full manifest trace).`
+      `- ... and ${omittedCandidates.length - QUICK_OMISSION_LIMIT} more omitted candidates (run \`--json\` for full manifest trace).`
     );
   } else {
     for (const om of omittedCandidates) {

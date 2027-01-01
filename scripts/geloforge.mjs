@@ -25,6 +25,7 @@ import { createHandoff, inspectHandoff, latestTaskHandoff } from "../core/handof
 import {
   claimTaskLease,
   completeTask,
+  criterionCoverage,
   createTask,
   getTask,
   listTaskLeases,
@@ -58,9 +59,9 @@ import {
   rollbackSkill,
   signSkillApproval,
 } from "../core/skills-lifecycle.mjs";
-import { atomicWriteFile, redactSecretContent, validateOutputFilePath } from "../core/path-safety.mjs";
+import { assertSafeWithinRoot, atomicWriteFile, hasSecretContent, redactSecretContent, validateOutputFilePath, validateScalarText } from "../core/path-safety.mjs";
 import { loadProjectManifestAndState, resolveProjectDir } from "../core/project-locator.mjs";
-import { readRuntimeJson } from "../core/runtime-files.mjs";
+import { readRuntimeJson, sha256 } from "../core/runtime-files.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -79,6 +80,9 @@ Usage:
 
 Core Workflow:
   adopt      Add GeloForge Second Brain to an existing project without overwriting files
+  start      Create an active task and identify relevant context
+  finish     Verify an explicit command and close only when required criteria are covered
+  remember   Preview or save a project correction as a non-authoritative lesson
   verify     Run a check, save a checkpoint, and complete the task on verified evidence
   handoff    Create or inspect a cross-agent file-based handoff record (HANDOFF-NNNN)
   resume     Show the active task, last check, and next action
@@ -216,7 +220,7 @@ Options:
   --profile <name>        Optional overlay: web, desktop, mobile, automation, ai-system
   --tasks-dir <relpath>   Relative task contracts folder (default: "tasks")
   --evidence-dir <rel>    Relative evidence manifests folder (default: "evidence")
-  --with-agent-guides     Also create AGENTS.md & GEMINI.md (refuses overwrite if present)
+  --with-agent-guides     Add AGENTS.md, GEMINI.md and brain/workflows/bugfix.md (no overwrites)
   --created-at <iso>      ISO-8601 timestamp for deterministic output
   --dry-run               Preview planned files without modifying disk
   --json                  Emit structured JSON output
@@ -376,6 +380,7 @@ Init / Lock / Check options:
 
 Run a bounded implement -> verify -> review -> fix loop for one open task.
 Deterministic command verification gates task completion; LLM review never overrides a failing gate.
+Use covers (criterion numbers) for strict tasks and verifyFiles (input paths) to track changes.
 
 Options:
   -p, --project <path>    Target project directory (auto-detected from CWD if omitted)
@@ -450,6 +455,7 @@ Common Options:
   --status <status>       inbox, ready, active, blocked, in_review, completed, cancelled
   --activate              Add task to active_tasks in operational state
   --criteria <text>       Acceptance criterion ('new', repeatable)
+  --require-criteria      Require evidence for each explicit criterion ('new')
   --scope-in <text>       In-scope item ('new', repeatable)
   --scope-out <text>      Out-of-scope item ('new', repeatable)
   --input <relpath>       Required project input file path ('new', repeatable)
@@ -473,13 +479,14 @@ Common Options:
       console.log(`Usage: geloforge verify [options] -- <command> [args...]
 
 Run the explicit command from the project root. A successful check records verified
-evidence, saves a checkpoint, and completes the task with --require-evidence.
+evidence. Completion and checkpointing wait for all required criteria. Alias: finish.
 A failed check saves draft evidence and leaves the task open for a retry.
 
 Options:
   -p, --project <path>    Target project (auto-detected from CWD if omitted)
   -t, --task <id>         Task to finish (defaults to the sole active task)
   --file <path>           Bind evidence to this input file (repeatable)
+  --covers <number>       Map this check to a numbered task criterion (repeatable)
   --name <text>           Evidence check name
   --timeout <ms>          Command timeout (50-600000, default 60000)
   --tool <name>           Cooperative lease tool label
@@ -495,6 +502,7 @@ Options:
 Options:
   -p, --project <path>    Target project directory (auto-detected from CWD if omitted)
   -t, --task <TASK-NNNN>  Target task contract ID (required)
+  --covers <number>       Map this check to a numbered task criterion (repeatable)
   --name <string>         Short check name (defaults to command executable)
   --title <string>        Manifest title override
   --id <EVID-NNNN>        Explicit evidence ID (auto-assigned if omitted)
@@ -1507,10 +1515,15 @@ async function handleLoop(args) {
     console.log(JSON.stringify(res, null, 2));
   } else if (res.status === "dry_run") {
     console.log(`DRY RUN — Loop ready for ${res.taskId} (maxFixRounds=${res.maxFixRounds}, verify=${res.verifyCommand.join(" ")})`);
+    if (res.covers.length) console.log("Declared criteria:", res.covers.join(", "));
+    if (res.verifyFiles.length) console.log("Tracked inputs:", res.verifyFiles.join(", "));
   } else if (res.status === "completed") {
     console.log(`${res.taskId} completed (${res.evidenceId}, ${res.checkpointId}) in ${res.roundsUsed} fix round(s)`);
   } else {
-    console.error(`${res.taskId} blocked (${res.reason}, ${res.checkpointId})`);
+    console.error(`${res.taskId} blocked (${res.reason}${res.checkpointId ? ", " + res.checkpointId : ""})`);
+    if (res.reason === "completion_blocked") console.error(res.history.at(-1).error);
+    else if (res.review?.summary) console.error(res.review.summary);
+    console.error(`Inspect: geloforge loop status --task ${res.taskId} --json`);
   }
   return ["completed", "dry_run"].includes(res.status) ? 0 : 1;
 }
@@ -1669,7 +1682,32 @@ function handleHandoff(args) {
   return 0;
 }
 
-function handleTask(args) {
+function handleRemember(args) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    project: { type: "string", short: "p" }, task: { type: "string", short: "t" },
+    save: { type: "boolean" }, help: { type: "boolean", short: "h" },
+  } });
+  if (values.help || positionals.length !== 1) {
+    console.log('Usage: geloforge remember "Correction" [--task TASK-NNNN] [--project <dir>] [--save]');
+    return values.help ? 0 : 1;
+  }
+  const { projectDir } = resolveProjectDir({ project: values.project, harnessDir: HARNESS_DIR });
+  const text = validateScalarText("Correction", positionals[0]);
+  if (text.length > 500 || hasSecretContent(text)) throw new Error("Use a correction of up to 500 characters without credentials.");
+  const source = values.task ? getTask({ projectDir, taskId: values.task }).id : null;
+  const lesson = "# Project correction\n\n" + text + "\n" + (source ? "\nSource task: " + source + "\n" : "");
+  const rel = "brain/lessons/correction-" + sha256(text).slice(0, 16) + ".md";
+  const target = assertSafeWithinRoot(projectDir, rel);
+  if (!values.save) console.log(lesson + "\nPreview only. Review and repeat with --save to store " + rel);
+  else if (fs.existsSync(target)) console.log("Already saved, left unchanged: " + rel);
+  else {
+    atomicWriteFile(target, lesson, { allowOverwrite: false });
+    console.log("Saved project lesson: " + rel);
+  }
+  return 0;
+}
+
+function handleTask(args, starting = false) {
   if (args.length === 0 || args[0] === "-h" || args[0] === "--help") {
     printSubHelp("task");
     return 0;
@@ -1689,6 +1727,7 @@ function handleTask(args) {
         status: { type: "string" },
         activate: { type: "boolean", default: false },
         criteria: { type: "string", multiple: true },
+        "require-criteria": { type: "boolean" },
         "scope-in": { type: "string", multiple: true },
         "scope-out": { type: "string", multiple: true },
         output: { type: "string", multiple: true },
@@ -1708,6 +1747,10 @@ function handleTask(args) {
       return 0;
     }
     const { projectDir } = resolveProjectDir({ project: parsed.values.project, harnessDir: HARNESS_DIR });
+    if (starting) {
+      const existing = listTasks({ projectDir }).tasks.find(t => t.activeInState && t.title === parsed.values.title.trim());
+      if (existing) throw new Error(`Already active. Run geloforge resume --task ${existing.id}`);
+    }
     const res = createTask({
       projectDir,
       harnessDir: HARNESS_DIR,
@@ -1720,6 +1763,7 @@ function handleTask(args) {
       status: parsed.values.status,
       activate: parsed.values.activate,
       acceptanceCriteria: parsed.values.criteria,
+      requireCriteria: parsed.values["require-criteria"] || (starting && Boolean(parsed.values.criteria)),
       scopeIn: parsed.values["scope-in"],
       scopeOut: parsed.values["scope-out"],
       expectedOutputs: parsed.values.output,
@@ -1729,6 +1773,16 @@ function handleTask(args) {
       createdAt: parsed.values["created-at"],
       dryRun: parsed.values["dry-run"],
     });
+    if (starting && !res.dryRun) {
+      try {
+        const packet = compileContext({ projectDir, harnessDir: HARNESS_DIR, taskId: res.id, profile: "quick", includeSkills: true });
+        res.context = packet.manifest.included_documents.filter(d => !d.mandatory).map(d => d.path);
+        res.conflicts = packet.manifest.unresolved_conflicts;
+        res.leases = listTaskLeases({ projectDir }).activeLeases.map(l => l.task_id);
+      } catch (err) {
+        res.contextWarning = redactSecretContent(err.message);
+      }
+    }
     if (parsed.values.json) {
       console.log(JSON.stringify(res, null, 2));
       return 0;
@@ -1736,6 +1790,14 @@ function handleTask(args) {
     console.log(res.dryRun ? `DRY RUN — Task ${res.id} not written.` : `Task created: ${res.relPath}`);
     console.log(`ID / Status : ${res.id} (${res.record.status}) | activated=${res.activated}`);
     console.log(`Title       : ${res.record.title}`);
+    if (res.record.require_criteria) res.record.acceptance_criteria.forEach((c, i) => console.log(`  #${i + 1} ${c}`));
+    if (starting && !res.dryRun) {
+      if (res.contextWarning) console.log("Context unavailable:", res.contextWarning);
+      if (res.context?.length) console.log("Relevant context:", res.context.join(", "));
+      if (res.conflicts?.length) console.log("Open conflicts:", res.conflicts.join(", "));
+      if (res.leases?.length) console.log("Active leases:", res.leases.join(", "));
+      console.log(`Next: geloforge context --task ${res.id} --profile quick --skills`);
+    }
     return 0;
   }
 
@@ -2053,12 +2115,54 @@ function parseCheckTimeout(value) {
   return Number.parseInt(value.trim(), 10);
 }
 
+function resumeNextAction(task, handoff, receipt, open) {
+  const record = handoff?.record;
+  const fallback = record?.recommended_next_action || `geloforge context --task ${task.id}`;
+  if (record?.blockers?.length || ["blocked", "cancelled"].includes(task.record.status)) {
+    return fallback;
+  }
+  const files = receipt?.files || [];
+  if (files.some(f => f.state === "removed")) {
+    return "Review the missing check inputs and confirm which files to test before rerunning.";
+  }
+  if (files.some(f => f.state === "unknown")) {
+    return "Inspect the check inputs whose freshness is unknown before relying on the last result.";
+  }
+  if (files.some(f => f.state === "changed")) {
+    return "Review the changes and rerun the last check before relying on its result.";
+  }
+  if (!record && task.record.status === "completed") {
+    return open.length || receipt?.checks.some(c => c.result !== "passed")
+      ? `Review the current evidence with geloforge report --task ${task.id} before relying on completion.`
+      : "Run geloforge recommend to review remaining work.";
+  }
+  if (!record && task.activeInState && open.length) {
+    return `Review criterion #${open[0].number} and run a relevant check with --covers ${open[0].number}.`;
+  }
+  if (record && receipt && Date.parse(receipt.createdAt) > Date.parse(record.created_at) && !record.evidence_refs.includes(receipt.id)) {
+    return "Review the newer check against the task criteria before following the handoff.";
+  }
+  if (handoff?.fileDrift) return "Review the tracked handoff files before following the saved instructions.";
+  return fallback;
+}
+
+function completionCheckpoint(checkpoints, task) {
+  return checkpoints.find(c => {
+    if (["expired", "invalidated"].includes(c.status)) return false;
+    if (c.completed_task_id) return c.completed_task_id === task.id;
+    // Older records only carry the generated summary. Ordinary checkpoints can inherit the same evidence.
+    const ref = c.verification_evidence_ref;
+    return ref && task.record.evidence_refs.includes(ref) && !c.active_tasks.includes(task.id) &&
+      c.resume_instructions.startsWith(`Summary: Completed ${task.id} with ${ref}.`);
+  });
+}
+
 function handleResume(args) {
   const { values } = parseArgs({ args, options: {
     details: { type: "boolean" }, project: { type: "string" }, task: { type: "string" }, help: { type: "boolean", short: "h" }
   } });
   if (values.help) {
-    console.log("geloforge resume [--details] [--project <dir>] [--task TASK-NNNN]");
+    console.log("geloforge resume [--details] [--project <dir>] [--task TASK-NNNN]\nShow check freshness and criterion coverage. --details includes a fresh-chat prompt.");
     return 0;
   }
   const { projectDir } = resolveProjectDir({ project: values.project, harnessDir: HARNESS_DIR });
@@ -2069,11 +2173,18 @@ function handleResume(args) {
     return 0;
   }
   const task = getTask({ projectDir, taskId: values.task || active[0].id });
-  const handoff = latestTaskHandoff(projectDir, HARNESS_DIR, task.id);
+  const completed = task.record.status === "completed";
+  const latest = latestTaskHandoff(projectDir, HARNESS_DIR, task.id);
+  const handoff = completed && latest && Date.parse(latest.record.created_at) <= Date.parse(task.record.updated_at)
+    ? null : latest;
   const record = handoff?.record;
-  const { projectPaths } = loadProjectManifestAndState(projectDir);
-  const receipt = scanEvidenceManifests(projectDir, projectPaths.evidence_dir)
-    .filter(e => e.taskId === task.id).at(-1);
+  const loaded = loadProjectManifestAndState(projectDir);
+  const coverage = task.record.require_criteria ? criterionCoverage(loaded, task.record) : [];
+  const open = coverage.filter(c => c.status !== "covered");
+  const receipt = scanEvidenceManifests(projectDir, loaded.projectPaths.evidence_dir)
+    .filter(e => e.taskId === task.id)
+    // IDs can be assigned manually. Keep ID order as the tie-breaker for equal timestamps.
+    .sort((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0)).at(-1);
   const fields = (label, items, fallback) => {
     const visible = values.details ? items : items.slice(0, 3);
     const omitted = items.length - visible.length;
@@ -2082,8 +2193,14 @@ function handleResume(args) {
     console.log(label, text + (omitted ? ` (+${omitted} more)` : ""));
   };
   fields("Goal:", [task.id + " " + task.record.title], "");
-  fields("Last step:", [record?.completed_items.at(-1) || record?.summary || "No handoff recorded"], "");
-  fields("Files:", record?.artifacts_produced.map(f => f.path) || [], "None recorded");
+  if (coverage.length) {
+    fields(`Criteria (${coverage.length - open.length}/${coverage.length} linked to passing checks):`,
+      [...open, ...coverage.filter(c => c.status === "covered")].map(c =>
+        `#${c.number} ${c.status}${c.evidence ? " " + c.evidence : ""} — ${c.text}`), "");
+  }
+  fields("Last step:", [record?.completed_items.at(-1) || record?.summary ||
+    (completed ? `Completed ${task.id}` : "No handoff recorded")], "");
+  if (record || !completed) fields("Files:", record?.artifacts_produced.map(f => f.path) || [], "None recorded");
   fields("Last check:", receipt?.checks.map(c => c.command + " — " + c.result) || [], "No recorded run");
   if (receipt) {
     // Surface drift first even when the unchanged files outnumber the display limit.
@@ -2092,7 +2209,27 @@ function handleResume(args) {
   }
   const warnings = handoff?.warnings || [];
   if (warnings.length) fields("Warning:", [...warnings].sort((a,b) => Number(b.startsWith("Handoff file")) - Number(a.startsWith("Handoff file"))), "");
-  fields("Next:", [record?.recommended_next_action || `geloforge context --task ${task.id}`], "");
+  if (record?.blockers?.length) fields("Blockers:", record.blockers, "");
+  const next = resumeNextAction(task, handoff, receipt, open);
+  if (record?.recommended_next_action && next !== record.recommended_next_action) {
+    fields("Handoff suggested:", [record.recommended_next_action], "");
+  }
+  fields("Next:", [next], "");
+  const drift = handoff?.fileDrift || handoff?.gitDrift.changed || receipt?.files.some(f => f.state !== "unchanged") ||
+    open.some(c => c.status === "stale");
+  const needsRecovery = drift || record?.blockers?.length || receipt?.checks.some(c => c.result !== "passed") ||
+    (open.length > 0 && Boolean(receipt));
+  if (completed || needsRecovery || values.details) {
+    const checkpoints = listCheckpoints({ projectDir }).checkpoints;
+    const checkpoint = completed ? completionCheckpoint(checkpoints, task) : checkpoints.find(c => c.active_tasks.includes(task.id));
+    if (checkpoint) console.log(`${completed ? "Completion" : "Recovery"} checkpoint: ${checkpoint.id}`);
+    if (needsRecovery && task.activeInState && (drift || !checkpoint || Date.parse(checkpoint.created_at) < Date.parse(task.record.updated_at))) {
+      console.log(`Before switching sessions: geloforge compact --task ${task.id}`);
+    }
+    if (needsRecovery || values.details) {
+      console.log(`Fresh chat: Run geloforge resume --task ${task.id} --details and geloforge context --task ${task.id} --profile quick --skills. Review blockers and current evidence before editing.`);
+    }
+  }
   if (values.details) {
     for (const ref of [task.relPath, handoff?.relPath, receipt?.relPath].filter(Boolean)) console.log("Source:", ref);
   } else {
@@ -2108,6 +2245,7 @@ function handleVerify(args) {
     options: {
       project: { type: "string", short: "p" },
       file: { type: "string", multiple: true },
+      covers: { type: "string", multiple: true },
       task: { type: "string", short: "t" },
       name: { type: "string" },
       timeout: { type: "string" },
@@ -2126,7 +2264,7 @@ function handleVerify(args) {
   const { projectDir } = resolveProjectDir({ project: values.project, harnessDir: HARNESS_DIR });
   const result = verifyTask({
     projectDir, harnessDir: HARNESS_DIR, taskId: values.task, commandArgv: command,
-    artifactPaths: values.file, name: values.name, timeoutMs: parseCheckTimeout(values.timeout),
+    artifactPaths: values.file, covers: values.covers, name: values.name, timeoutMs: parseCheckTimeout(values.timeout),
     tool: values.tool, sessionId: values.session, dryRun: values["dry-run"],
   });
   if (values.json) {
@@ -2138,6 +2276,7 @@ function handleVerify(args) {
     if (result.checkpoint) console.log(`${result.checkpoint.checkpointId} saved`);
     if (result.completion) {
       console.log(`${result.taskId} completed with verified evidence`);
+      if (result.completion.record.require_criteria) console.log("Criterion links are caller-declared. Review the assertions in the tested files.");
       const next = result.followUp;
       if (next.status === "suggested") {
         console.log(`Suggested next step: ${next.title}`);
@@ -2152,6 +2291,11 @@ function handleVerify(args) {
       for (const warning of result.completion.warnings) console.log(`  [WARN] ${warning}`);
     } else {
       console.error(result.error || result.evidence.record.checks[0].summary);
+      try {
+        handleResume(["--task", result.taskId, "--project", projectDir]);
+      } catch (err) {
+        console.error("Recovery preview unavailable:", redactSecretContent(err.message));
+      }
     }
   }
   return ["completed", "dry_run"].includes(result.status) ? 0 : 1;
@@ -2176,6 +2320,7 @@ function handleEvidence(args) {
       task: { type: "string", short: "t" },
       name: { type: "string" },
       title: { type: "string" },
+      covers: { type: "string", multiple: true },
       id: { type: "string" },
       role: { type: "string" },
       "verified-by": { type: "string" },
@@ -2207,6 +2352,7 @@ function handleEvidence(args) {
     verifiedBy: parsed.values["verified-by"],
     timeoutMs: parseCheckTimeout(parsed.values.timeout),
     artifactPaths: parsed.values.file,
+    covers: parsed.values.covers,
     linkTask: !parsed.values["no-link"],
     createdAt: parsed.values["created-at"],
     dryRun: parsed.values["dry-run"],
@@ -3169,6 +3315,17 @@ async function main() {
       case "task":
         code = handleTask(rest);
         break;
+      case "remember":
+        code = handleRemember(rest);
+        break;
+      case "start":
+        if (!rest.length || rest[0].startsWith("-")) {
+          console.log('Usage: geloforge start "Goal" [--criteria "Behavior"]... [--project <dir>] [--dry-run] [--json]');
+          code = ["--help", "-h"].includes(rest[0]) ? 0 : 1;
+        } else {
+          code = handleTask(["new", "--activate", "--title", ...rest], true);
+        }
+        break;
       case "evidence":
         code = handleEvidence(rest);
         break;
@@ -3178,6 +3335,7 @@ async function main() {
       case "resume":
         code = handleResume(rest);
         break;
+      case "finish":
       case "verify":
         code = handleVerify(rest);
         break;

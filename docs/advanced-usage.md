@@ -256,6 +256,18 @@ Supports JSON-RPC 2.0 stdin/stdout (`\n`-delimited JSON or `Content-Length:` LSP
 - **State-mutating tools (disabled under `--read-only`):** `geloforge_task` (`new`, `update`, `done`, `claim`, `release`), `geloforge_checkpoint` (`create`), and quarantined `geloforge_skills` (`draft`, `propose`).
 - **Strictly refused over MCP:** `geloforge_skills` `promote`, `rollback`, `keygen`, and `sign` so human authorization remains under local CLI / Git control.
 
+### Quick MCP context
+
+For `geloforge_context` requests with `profile: "quick"`, the manifest shows the first five omitted documents at most. Read `stats.omittedCount` for the total. When the list is shortened, `stats.omittedCandidatesTruncated` is true. This also applies when mandatory content raises the effective profile. The Markdown, included documents, conflicts and warnings stay intact.
+
+To inspect all omission reasons, send the same arguments with `includeAllOmissions` enabled.
+
+```json
+{ "task": "TASK-0001", "profile": "quick", "skills": true, "includeAllOmissions": true }
+```
+
+The default `working` profile, `deep` requests and CLI `context --json` retain the full list. Token estimates describe the Markdown packet. MCP response metadata adds bytes beyond that estimate.
+
 ## Autonomous Mode staging pilot
 
 Use the GeloForge source checkout or a package built from it and a separate, adopted staging project. Autonomous Mode defaults to OFF for each project. A staging delivery starts an audit automatically while its worker is running.
@@ -364,6 +376,38 @@ geloforge loop run --config local-runtime/loop.json --task TASK-0001 --tool code
 geloforge loop status --task TASK-0001 --json
 ```
 
+For a task created with `start --criteria`, add these fields to your existing version 1 loop configuration. Map only the behaviors the configured command exercises.
+
+```json
+{
+  "verifyCommand": ["node", "--test", "checkout.test.mjs"],
+  "covers": [1, 2],
+  "verifyFiles": ["checkout.mjs", "checkout.test.mjs"]
+}
+```
+
+The snippet shows verification fields only. Keep your configured `implementer` and optional `reviewer`. Omit `covers` on legacy tasks. Every pending criterion must have a mapping or separate current evidence before the first provider call. `verifyFiles` is optional and accepts project-relative paths. A change to a tracked input makes the associated evidence stale. Files outside this list have unknown freshness.
+
+**Reviewer contract.** A configured reviewer must return one boolean result for each of `scope_out`, `secret_pii` and `acceptance_criteria`. Extra rules are allowed. An approval cannot contain failed checks or blocking findings. A clean review may have no findings. Example response:
+
+```json
+{
+  "verdict": "approve",
+  "summary": "Reviewed the change against the task and supplied evidence.",
+  "policy_checks": [
+    { "rule": "scope_out", "passed": true },
+    { "rule": "secret_pii", "passed": true },
+    { "rule": "acceptance_criteria", "passed": true }
+  ],
+  "findings": []
+}
+```
+
+- An invalid review gets at most one reviewer-only retry within the existing `maxFixRounds + 1` review-call limit. Repeated invalid output blocks the loop. It does not trigger an implementation edit.
+- A change request must contain a blocking finding with `file` and `message`. For a scope or privacy violation, cite the failed `rule`. For a behavior defect, give `expected` and `actual`. To drive a fix automatically the latter also needs an `evidence_id` matching a current same-task failure that tracks the reported file. Other suspected defects pause for human review. Matching a receipt cannot independently establish the cause.
+- Exact duplicate findings are folded together. Minor suggestions are advisory. Review text is never run as a verification command. After repeated verification failures the next fix prompt asks for a check of the shared assumption.
+- The passing receipt is saved independently. Task completion, lease release, project state and the success checkpoint share one rollback journal. The local loop history is a separate diagnostic log. On interrupted runs inspect `task show` and `checkpoint list` before retrying.
+
 ### 3. Contextual BM25, 3-Zone Context Layout & Offline Regression Evals
 
 - **Contextual BM25 & 3-Zone Layout:** [context-compiler.mjs](../core/context-compiler.mjs) indexes Markdown headings (`#`–`####`, excluding YAML frontmatter and fenced code blocks) into Contextual BM25 `headerText` and orders compiled packets with edge anchors (contiguous `A0`/`A1`–`A2` prefix, middle reference/trace, bottom recency anchor for conflicts and operational tasks).
@@ -435,3 +479,7 @@ geloforge report
 geloforge report --task TASK-0001 --out ../reports/pr-verification.md
 geloforge report --check-mcp --json
 ```
+
+The first row counts required criteria linked to passing checks for the selected tasks. Stale, failed and pending criteria are listed separately. The JSON equivalent is `summary.criteria`. Project structure and doctor health describe the workspace. Both can pass while a completed task needs fresh checks.
+
+Use `geloforge resume --task TASK-0001 --details` to inspect a completed task. The completion checkpoint identifies the task even after later sessions. Earlier handoff instructions stay in their original records. Recheck any changed inputs before relying on the result.

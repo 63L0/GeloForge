@@ -354,7 +354,7 @@ export function adoptProject(options = {}) {
   }
 
   if (options.withAgentGuides) {
-    for (const guideName of ["AGENTS.md", "GEMINI.md"]) {
+    for (const guideName of ["AGENTS.md", "GEMINI.md", "brain/workflows/bugfix.md"]) {
       const rawGuide = fs.readFileSync(path.join(templateDir, guideName), "utf8");
       plannedMap.set(guideName, renderSinglePass(rawGuide, tokens, false, guideName));
     }
