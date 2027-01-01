@@ -48,6 +48,33 @@ test("explicit lockfile checks preserve freshness above 256 KiB and reject overs
   assert.match(resume(), /#1 stale/);
 });
 
+test("explicit tracking refuses 8 MiB and one byte, and accepts exactly 8 MiB", t => {
+  const root = makeProject(t);
+  cli(root, ["start", "Check dependencies", "--criteria", "Read the lockfile"]);
+  const file = path.join(root, "package-lock.json");
+  // Valid JSON, padded with spaces inside a string, so the length is what the test says it is.
+  const head = '{"name":"fixture","pad":"';
+  const tail = '"}';
+  const limit = 8 * 1024 * 1024;
+  const fill = " ".repeat(limit - Buffer.byteLength(head + tail));
+  assert.equal(Buffer.byteLength(head + fill + tail), limit);
+
+  const args = ["finish", "--file", "package-lock.json", "--covers", "1", "--json", "--", process.execPath,
+    "-e", "JSON.parse(require('fs').readFileSync('package-lock.json'));require('fs').writeFileSync('ran','yes')"];
+
+  fs.writeFileSync(file, head + fill + " " + tail);
+  assert.equal(fs.statSync(file).size, limit + 1);
+  assert.match(cli(root, args, 1).stderr, /package-lock\.json.*8388609.*8388608/);
+  assert.ok(!fs.existsSync(path.join(root, "ran")), "the check must not run for a file over the limit");
+
+  fs.writeFileSync(file, head + fill + tail);
+  assert.equal(fs.statSync(file).size, limit);
+  const passed = JSON.parse(cli(root, args).stdout);
+  assert.equal(passed.status, "completed");
+  assert.equal(passed.evidence.status, "verified");
+  assert.equal(fs.readFileSync(path.join(root, "ran"), "utf8"), "yes");
+});
+
 test("failure before checkpoint commit rolls back task and state, retaining the passing receipt", t => {
   const projectDir = makeProject(t);
   const taskId = "TASK-0001";
