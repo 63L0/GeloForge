@@ -1,13 +1,35 @@
 # ![GeloForge — Pick up where you left off.](https://raw.githubusercontent.com/63L0/GeloForge/5d97353e15aef7d45e8141504fff55e5f614183a/docs/media/geloforge-banner.webp)
 
-**Proof-backed cross-agent handoffs, PR verification, and zero-network MCP tool pinning.**
+**Pick up an AI coding task and see which tests still apply.**
 
-GeloForge is an open-source, local-first CLI and stdio MCP server that keeps scoped tasks, real command evidence, and audited handoffs in your Git repo. Start a fix in Claude Code, hand it off to Codex or Cursor with verified test receipts, resume with file-freshness checks, and paste a Markdown verification report into your PR.
+You ran a test in one session. A teammate edited the code. Now a fresh agent says the task is done. **Would you trust the old result?**
+
+GeloForge records the command, exit code and fingerprints of the files you select. Run `geloforge resume --details` to see what changed, which requirements still have passing checks and what to do next. It works locally in your Git repo through a CLI or an MCP server.
 
 [![CI on main](https://github.com/63L0/GeloForge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/63L0/GeloForge/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/geloforge?label=npm)](https://www.npmjs.com/package/geloforge)
 [![Node 20+](https://img.shields.io/badge/node-20%2B-brightgreen)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
+
+## Try a handoff
+
+With Git and Node.js 20+, run the demo in a new folder. No API key or dependency installation is needed.
+
+```sh
+git clone --depth 1 --branch v0.11.0 https://github.com/63L0/GeloForge.git
+cd GeloForge
+node scripts/geloforge.mjs demo
+```
+
+The demo creates a temporary project, runs a failing test, edits the code and reruns the check. Here are three lines from the run.
+
+```text
+Checked files: checkout.mjs changed, checkout.test.mjs unchanged
+Next: Review the changes and rerun the last check before relying on its result.
+TASK-0001 completed with verified evidence
+```
+
+[What changed in v0.11.0](https://github.com/63L0/GeloForge/releases/tag/v0.11.0) · [How a second reviewer found a missed case](./docs/field-test.md) · [Report a problem](https://github.com/63L0/GeloForge/issues/new/choose)
 
 ## Why GeloForge?
 
@@ -20,15 +42,7 @@ AI coding sessions lose context across chats, switch tools mid-task, and claim "
 
 ## Quick start
 
-With Node.js 20 or newer, run the demo from the root of this checkout. It uses a temporary project, needs no API key and leaves your repository untouched.
-
-```bash
-node scripts/geloforge.mjs demo
-```
-
-Watch a failed check become stale after an edit, then pass on a fresh run. [See the demo output and field results](./docs/field-test.md), including where a short manual handoff used fewer tokens.
-
-For an existing Git repository, the examples below use the published npm version via `npx`. To use unreleased changes instead, replace `npx geloforge` with `node /absolute/path/to/GeloForge/scripts/geloforge.mjs` from your target repository. You only need GeloForge and Node.js.
+Run the following commands inside the project you want to adopt. The `npx geloforge` examples use the version published on npm. For v0.11.0 features such as `demo`, `start` and `finish`, use the checkout above and replace `npx geloforge` with `node /absolute/path/to/GeloForge/scripts/geloforge.mjs` in your project.
 
 ### 1. Preview and adopt
 
