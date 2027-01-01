@@ -13,15 +13,17 @@ GeloForge records the command, exit code and fingerprints of the files you selec
 
 ## Try a handoff
 
-With Git and Node.js 20+, run the demo in a new folder. No API key or dependency installation is needed.
+With Node.js 20+ and npm, run the checkout example in a temporary project. No API key or global installation is needed.
 
 ```sh
-git clone --depth 1 --branch v0.11.0 https://github.com/63L0/GeloForge.git
-cd GeloForge
-node scripts/geloforge.mjs demo
+npx --yes geloforge@0.11.0 demo
 ```
 
-The demo creates a temporary project, runs a failing test, edits the code and reruns the check. Here are three lines from the run.
+The first test fails. Another session changes the code. Look for the point where the previous check stops describing the current files.
+
+[![30-second CLI replay showing a failed checkout test, a changed source file and a verified rerun](./docs/media/geloforge-0.11-handoff.gif)](https://github.com/63L0/GeloForge/releases/download/v0.11.0/GeloForge-30s.mp4)
+
+The replay uses selected lines from a real run, edited for time. The demo runs locally without calling an AI model.
 
 ```text
 Checked files: checkout.mjs changed, checkout.test.mjs unchanged
@@ -29,7 +31,7 @@ Next: Review the changes and rerun the last check before relying on its result.
 TASK-0001 completed with verified evidence
 ```
 
-[What changed in v0.11.0](https://github.com/63L0/GeloForge/releases/tag/v0.11.0) · [How a second reviewer found a missed case](./docs/field-test.md) · [Report a problem](https://github.com/63L0/GeloForge/issues/new/choose)
+[Share your demo feedback](https://github.com/63L0/GeloForge/issues/48) · [Read the field test](./docs/field-test.md) · [Find a first issue](https://github.com/63L0/GeloForge/issues?q=is%3Aopen%20is%3Aissue%20label%3A%22good%20first%20issue%22)
 
 ## Why GeloForge?
 
@@ -42,7 +44,7 @@ AI coding sessions lose context across chats, switch tools mid-task, and claim "
 
 ## Quick start
 
-Run the following commands inside the project you want to adopt. The `npx geloforge` examples use the version published on npm. For v0.11.0 features such as `demo`, `start` and `finish`, use the checkout above and replace `npx geloforge` with `node /absolute/path/to/GeloForge/scripts/geloforge.mjs` in your project.
+Run the following commands inside the project you want to adopt. The examples use the [published npm package](https://www.npmjs.com/package/geloforge). For an exact version, use `npx geloforge@0.11.0` in place of `npx geloforge`.
 
 ### 1. Preview and adopt
 
